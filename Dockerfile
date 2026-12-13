@@ -14,6 +14,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy the backend source files and pre-seeded cache files
 COPY backend/ ./backend/
 
+RUN groupadd -r -g 10001 appuser && useradd -r -u 10001 -g appuser -s /sbin/nologin appuser \
+    && chown -R appuser:appuser /app
+
+USER 10001:10001
+
 # Expose internal port
 EXPOSE 3001
 
