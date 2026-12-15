@@ -17,7 +17,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     
     <!-- Custom Style -->
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=20261214-layers">
 </head>
 <body>
     <div class="app-container">
@@ -33,7 +33,10 @@
                     <i class="fa-solid fa-bicycle logo-icon"></i>
                     <h1>Biking Boulder</h1>
                 </div>
-                <span id="active-region-label" class="region-selector" aria-label="Active routing region">Boulder</span>
+                <div class="region-selector header-region-selector" id="header-region-selector-container">
+                    <select id="header-region-select" aria-label="Switch map area"></select>
+                    <i class="fa-solid fa-chevron-down region-select-arrow"></i>
+                </div>
                 <button id="btn-close-panel" class="close-panel-btn"><i class="fa-solid fa-xmark"></i></button>
             </header>
 
@@ -135,7 +138,7 @@
                         <i class="fa-solid fa-chevron-down chevron"></i>
                     </summary>
                     <div class="section-content">
-                        <p class="section-desc">Routes must stay inside one supported region. Your manual choice lasts for this browser session.</p>
+                        <p class="section-desc">Jump the map to a Front Range area. Routes seamlessly cross municipal boundaries.</p>
                         <div class="region-selector settings-region-selector" id="region-selector-container">
                             <select id="region-select" aria-label="Select routing region"></select>
                             <i class="fa-solid fa-chevron-down region-select-arrow"></i>
@@ -716,7 +719,7 @@
     <script defer src="/a/script.js" data-website-id="4ee143d9-1b6c-467b-b39d-bb354e5373d5" data-host-url="/a" data-performance="true"></script>
     <script src="mock-permissions.js"></script>
     <script src="vendor/pocketbase.umd.js"></script>
-    <script src="app.js?v=20261214-umami"></script>
+    <script src="app.js?v=20261214-layers2"></script>
     <script src="sim.js"></script>
     <script src="navigationMetricsFilter.js"></script>
     <script src="navigation.js"></script>

@@ -14,6 +14,10 @@ let map;
 let activeRegionId = "boulder";
 let regionsConfig = {};
 let defaultRegionId = "boulder";
+let unifiedRoutingEnabled = false;
+let unifiedGraphId = "front_range";
+let serviceBbox = [39.88, -105.30, 40.09, -104.98];
+let unifiedResourcesLoaded = false;
 let regionSwitchGeneration = 0;
 let allPresets = [];
 let startMarker = null;
@@ -167,29 +171,31 @@ function summarizeRouteSegments(segments = []) {
 }
 
 const OFFICIAL_ROUTE_COLORS = {
-    paths: "#00e676",
-    protected: "#00e5ff",
-    lanes: "#2979ff",
-    designated: "#b388ff",
-    other: "#90a4ae",
-    "Multi-Use Path": "#00e676",
-    "Bike Park Path": "#00e676",
-    "Soft Surface Trail": "#00e676",
-    "Protected Bike Lane": "#00e5ff",
-    "Separated Bike Lane": "#00e5ff",
-    "Contra Flow Bike Lane": "#00e5ff",
-    "On-Street Bike Lane": "#2979ff",
-    "Designated Bike Route": "#b388ff",
-    "Bikeable Shoulder": "#90a4ae"
+    paths: "#38bdf8",
+    protected: "#6366f1",
+    lanes: "#60a5fa",
+    designated: "#c084fc",
+    other: "#94a3b8",
+    "Multi-Use Path": "#38bdf8",
+    "Bike Park Path": "#38bdf8",
+    "Soft Surface Trail": "#38bdf8",
+    "Protected Bike Lane": "#6366f1",
+    "Separated Bike Lane": "#6366f1",
+    "Contra Flow Bike Lane": "#6366f1",
+    "On-Street Bike Lane": "#60a5fa",
+    "Designated Bike Route": "#c084fc",
+    "Bikeable Shoulder": "#94a3b8"
 };
 
 const OFFICIAL_ROUTE_CATEGORY_WEIGHTS = {
-    paths: 4.5,
-    protected: 4,
-    lanes: 3.5,
-    designated: 3.5,
-    other: 3
+    paths: 3.0,
+    protected: 2.8,
+    lanes: 2.4,
+    designated: 2.4,
+    other: 2.0
 };
+
+let bikeRoutesCanvasRenderer = null;
 
 // Infrastructure type to color mapping
 const INFRA_COLORS = {
@@ -323,6 +329,11 @@ async function loadBackendConfig() {
         }
 
         // 3. Populate and render regions selector dynamically
+        unifiedRoutingEnabled = Boolean(config.unified_routing);
+        unifiedGraphId = config.graph_id || "front_range";
+        if (Array.isArray(config.service_bbox) && config.service_bbox.length === 4) {
+            serviceBbox = config.service_bbox;
+        }
         if (config.regions) {
             regionsConfig = config.regions;
             defaultRegionId = config.default_region || "boulder";
@@ -649,7 +660,23 @@ async function fetchAutocompleteSuggestions(target, query) {
     autocompleteAbortControllers[target] = controller;
 
     try {
-        const response = await fetch(`${API_BASE}/api/autocomplete?q=${encodeURIComponent(query)}&limit=8&target=${encodeURIComponent(target)}&source=web`, {
+        const params = new URLSearchParams({
+            q: query,
+            limit: "8",
+            target,
+            source: "web",
+        });
+        if (typeof map !== "undefined" && map && typeof map.getCenter === "function") {
+            const center = map.getCenter();
+            if (center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
+                params.set("lat", center.lat.toFixed(5));
+                params.set("lng", center.lng.toFixed(5));
+            }
+        }
+        if (activeRegionId) {
+            params.set("region", activeRegionId);
+        }
+        const response = await fetch(`${API_BASE}/api/autocomplete?${params.toString()}`, {
             signal: controller.signal,
             headers: {
                 "X-Client-Source": "web",
@@ -1770,13 +1797,37 @@ async function calculateRoute() {
 function drawRoute(segments) {
     clearPolylines();
 
+    // Draw one continuous dark casing underneath the entire route first so
+    // segment joints stay seamless while popping clearly over official bike-route layers.
+    const casingCoords = [];
+    segments.forEach(segment => {
+        if (!Array.isArray(segment.coords)) return;
+        segment.coords.forEach(pt => {
+            const last = casingCoords[casingCoords.length - 1];
+            if (!last || last[0] !== pt[0] || last[1] !== pt[1]) {
+                casingCoords.push(pt);
+            }
+        });
+    });
+    if (casingCoords.length >= 2) {
+        const casing = L.polyline(casingCoords, {
+            color: "#070b12",
+            weight: 10.5,
+            opacity: 0.85,
+            lineCap: "round",
+            lineJoin: "round",
+            interactive: false
+        }).addTo(map);
+        routeSegments.push(casing);
+    }
+
     segments.forEach(segment => {
         const color = INFRA_COLORS[segment.type] || "#ffffff";
         const isCrossing = segment.type === "crossing_safe" || segment.type === "crossing_unsafe";
         const polylineOptions = {
             color: color,
-            weight: 6,
-            opacity: 0.85,
+            weight: 6.5,
+            opacity: 0.96,
             lineCap: "round",
             lineJoin: "round",
             className: "path-glow"
@@ -2209,6 +2260,15 @@ function getRegionForCoords(lat, lon) {
             return rId;
         }
     }
+    if (
+        unifiedRoutingEnabled &&
+        Array.isArray(serviceBbox) &&
+        serviceBbox.length === 4 &&
+        lat >= serviceBbox[0] && lat <= serviceBbox[2] &&
+        lon >= serviceBbox[1] && lon <= serviceBbox[3]
+    ) {
+        return unifiedGraphId;
+    }
     return null;
 }
 
@@ -2217,16 +2277,21 @@ function isWithinBoulder(lat, lon) {
 }
 
 function populateRegionSelector() {
-    const select = document.getElementById("region-select");
-    if (!select) return;
-    select.innerHTML = "";
-    for (const [rId, config] of Object.entries(regionsConfig)) {
-        const opt = document.createElement("option");
-        opt.value = rId;
-        opt.textContent = config.name;
-        select.appendChild(opt);
-    }
-    select.onchange = (e) => switchRegion(e.target.value, { manual: true });
+    const selects = [
+        document.getElementById("region-select"),
+        document.getElementById("header-region-select"),
+    ].filter(Boolean);
+    if (!selects.length) return;
+    selects.forEach((select) => {
+        select.innerHTML = "";
+        for (const [rId, config] of Object.entries(regionsConfig)) {
+            const opt = document.createElement("option");
+            opt.value = rId;
+            opt.textContent = config.name;
+            select.appendChild(opt);
+        }
+        select.onchange = (e) => switchRegion(e.target.value, { manual: true });
+    });
 }
 
 function selectInitialRegionFromLocation() {
@@ -2248,59 +2313,80 @@ function selectInitialRegionFromLocation() {
 }
 
 function switchRegion(regionId, { manual = false } = {}) {
-    if (!regionsConfig[regionId]) return;
+    if (!regionsConfig[regionId]) {
+        if (unifiedRoutingEnabled && regionId === unifiedGraphId) {
+            if (unifiedResourcesLoaded) {
+                // Corridor coordinates (e.g. Superior/Louisville/Lafayette) keep the current map area
+                // without clearing active routes or markers.
+                return;
+            }
+            regionId = regionsConfig[activeRegionId] ? activeRegionId : defaultRegionId;
+            if (!regionsConfig[regionId]) return;
+        } else {
+            return;
+        }
+    }
     regionSwitchGeneration += 1;
     activeRegionId = regionId;
     
-    // Update select element value if different
-    const select = document.getElementById("region-select");
-    if (select && select.value !== regionId) {
-        select.value = regionId;
+    // Update select element values if different
+    for (const selectId of ["region-select", "header-region-select"]) {
+        const select = document.getElementById(selectId);
+        if (select && select.value !== regionId) {
+            select.value = regionId;
+        }
     }
     const activeLabel = document.getElementById("active-region-label");
     if (activeLabel) activeLabel.textContent = regionsConfig[regionId].name;
     
-    // Clear map state
-    if (startMarker) {
-        map.removeLayer(startMarker);
-        startMarker = null;
+    if (!unifiedRoutingEnabled) {
+        // Clear map state when regions use isolated graphs
+        if (startMarker) {
+            map.removeLayer(startMarker);
+            startMarker = null;
+        }
+        if (endMarker) {
+            map.removeLayer(endMarker);
+            endMarker = null;
+        }
+        const startInput = document.getElementById("route-start-input");
+        if (startInput) startInput.value = "";
+        const endInput = document.getElementById("route-end-input");
+        if (endInput) endInput.value = "";
+        clearWaypoints();
+        Object.values(autocompleteAbortControllers).forEach(controller => controller.abort());
+        autocompleteAbortControllers = {};
+        
+        clearPolylines();
+        const routeInfo = document.getElementById("route-info");
+        if (routeInfo) routeInfo.classList.add("hidden");
+        
+        // Clear official routes cache
+        if (bikeRoutesLayer && map.hasLayer(bikeRoutesLayer)) {
+            map.removeLayer(bikeRoutesLayer);
+        }
+        bikeRoutesLayer = null;
+        cachedBikeRoutesGeoJSON = null;
+        cachedBikeRoutesDetail = null;
     }
-    if (endMarker) {
-        map.removeLayer(endMarker);
-        endMarker = null;
-    }
-    const startInput = document.getElementById("route-start-input");
-    if (startInput) startInput.value = "";
-    const endInput = document.getElementById("route-end-input");
-    if (endInput) endInput.value = "";
-    clearWaypoints();
-    Object.values(autocompleteAbortControllers).forEach(controller => controller.abort());
-    autocompleteAbortControllers = {};
-    
-    clearPolylines();
-    const routeInfo = document.getElementById("route-info");
-    if (routeInfo) routeInfo.classList.add("hidden");
-    
-    // Clear official routes cache
-    if (bikeRoutesLayer && map.hasLayer(bikeRoutesLayer)) {
-        map.removeLayer(bikeRoutesLayer);
-    }
-    bikeRoutesLayer = null;
-    cachedBikeRoutesGeoJSON = null;
-    cachedBikeRoutesDetail = null;
-    
-    const officialRoutesToggle = document.getElementById("toggle-official-routes");
-    if (officialRoutesToggle && officialRoutesToggle.checked) {
-        showOfficialRoutes();
+
+    if (!unifiedRoutingEnabled || !unifiedResourcesLoaded) {
+        const officialRoutesToggle = document.getElementById("toggle-official-routes");
+        if (officialRoutesToggle && officialRoutesToggle.checked) {
+            showOfficialRoutes();
+        }
+        
+        // Reset playgrounds and crossings
+        playgroundPlaces = [];
+        playgroundLoadPromise = null;
+        loadCrossings(regionSwitchGeneration);
+        loadPlaygrounds(regionSwitchGeneration);
+        if (unifiedRoutingEnabled) {
+            unifiedResourcesLoaded = true;
+        }
     }
     
-    // Reset playgrounds and crossings
-    playgroundPlaces = [];
-    playgroundLoadPromise = null;
-    loadCrossings(regionSwitchGeneration);
-    loadPlaygrounds(regionSwitchGeneration);
-    
-    // Render region-specific presets
+    // Render presets (in unified mode, all areas + cross-corridor routes are available)
     renderPresets(regionId);
     
     // Fit bounds to region bbox
@@ -2309,7 +2395,7 @@ function switchRegion(regionId, { manual = false } = {}) {
     map.fitBounds(bounds);
     
     if (manual) sessionStorage.setItem("active_routing_region", regionId);
-    console.log(`Switched active routing region to: ${regionId}`);
+    console.log(`Switched active routing area to: ${regionId}`);
 }
 
 function renderPresets(regionId) {
@@ -2317,13 +2403,27 @@ function renderPresets(regionId) {
     if (!presetList) return;
     presetList.innerHTML = "";
     
+    const allowedRouteTypes = new Set(["b180", "b360", "broomfield_loop", "us36_corridor"]);
     const filteredPresets = allPresets.filter(p => {
-        if (p.region && p.region !== regionId) return false;
-        if (p.route_type !== "b180" && p.route_type !== "b360" && p.route_type !== "broomfield_loop") {
+        if (!allowedRouteTypes.has(p.route_type)) {
             return false;
         }
+        if (unifiedRoutingEnabled) {
+            return true;
+        }
+        if (p.region && p.region !== regionId) return false;
         return !p.region && p.start?.length === 2 ? getRegionForCoords(p.start[0], p.start[1]) === regionId : true;
     });
+    if (unifiedRoutingEnabled) {
+        filteredPresets.sort((a, b) => {
+            const rank = (preset) => {
+                if (preset.region === regionId) return 0;
+                if (preset.region === unifiedGraphId) return 1;
+                return 2;
+            };
+            return rank(a) - rank(b);
+        });
+    }
     
     filteredPresets.forEach(p => {
         const btn = document.createElement("button");
@@ -2351,12 +2451,14 @@ function renderPresets(regionId) {
             let startName = "Cedar Ave";
             if (presetName.includes("➔")) {
                 startName = presetName.split("➔")[0].trim();
+            } else if (p.route_type === "us36_corridor") {
+                startName = "Table Mesa (US-36 Bikeway)";
             } else if (presetName.includes("Loop") || presetName.includes("Tour")) {
                 startName = presetName.includes("Boulder") ? "Valmont Park" : "Broomfield Commons";
             }
             updatePlaygroundStartText(startName);
 
-            if (p.route_type === "b180" || p.route_type === "b360" || p.route_type === "broomfield_loop") {
+            if (allowedRouteTypes.has(p.route_type)) {
                 sendAnalyticsEvent("/api/analytics/route-event", {
                     event_type: "official_route_selected",
                     route_type: p.route_type,
@@ -2796,11 +2898,11 @@ function prepopulatePoints() {
 
 // Fetch crossings and cache them on load
 async function loadCrossings(generation = regionSwitchGeneration) {
-    const regionId = activeRegionId;
+    const regionId = unifiedRoutingEnabled ? unifiedGraphId : activeRegionId;
     try {
         const response = await fetch(`${API_BASE}/api/crossings?region=${regionId}`);
         const crossings = await response.json();
-        if (generation !== regionSwitchGeneration || regionId !== activeRegionId) return;
+        if (!unifiedRoutingEnabled && (generation !== regionSwitchGeneration || regionId !== activeRegionId)) return;
         allCrossings = crossings;
         console.log(`Loaded ${allCrossings.length} crossing signals for dynamic route display.`);
     } catch (err) {
@@ -2810,7 +2912,7 @@ async function loadCrossings(generation = regionSwitchGeneration) {
 
 // Fetch playgrounds and cache them for the destination suggestion list.
 async function loadPlaygrounds(generation = regionSwitchGeneration) {
-    if (regionsConfig[activeRegionId]?.capabilities?.playgrounds === false) {
+    if (!unifiedRoutingEnabled && regionsConfig[activeRegionId]?.capabilities?.playgrounds === false) {
         playgroundPlaces = [];
         playgroundLoadPromise = Promise.resolve([]);
         return playgroundLoadPromise;
@@ -2818,11 +2920,14 @@ async function loadPlaygrounds(generation = regionSwitchGeneration) {
     if (playgroundPlaces.length) return playgroundPlaces;
     if (playgroundLoadPromise) return playgroundLoadPromise;
 
-    const regionId = activeRegionId;
+    const regionId = unifiedRoutingEnabled ? unifiedGraphId : activeRegionId;
     playgroundLoadPromise = fetch(`${API_BASE}/api/playgrounds?region=${regionId}`)
         .then(response => response.json())
         .then(playgrounds => {
-            if (generation !== regionSwitchGeneration || regionId !== activeRegionId) return [];
+            if (!unifiedRoutingEnabled && (generation !== regionSwitchGeneration || regionId !== activeRegionId)) {
+                playgroundLoadPromise = null;
+                return [];
+            }
             playgroundPlaces = playgrounds.map((pg, index) => ({
                 id: pg.id || `playground-${index}`,
                 name: pg.name,
@@ -2870,9 +2975,21 @@ function showCrossingsNearRoute(segments) {
     });
     
     if (routePoints.length === 0) return;
-    
+
+    // Fast bounding-box pre-filter (~100m padding) before per-vertex distance checks
+    let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+    for (const pt of routePoints) {
+        if (pt[0] < minLat) minLat = pt[0];
+        if (pt[0] > maxLat) maxLat = pt[0];
+        if (pt[1] < minLon) minLon = pt[1];
+        if (pt[1] > maxLon) maxLon = pt[1];
+    }
+    const pad = 0.001;
+    minLat -= pad; maxLat += pad; minLon -= pad; maxLon += pad;
+
     // Render crossings within 40 meters of any route point
     allCrossings.forEach(c => {
+        if (c.lat < minLat || c.lat > maxLat || c.lon < minLon || c.lon > maxLon) return;
         let isNear = false;
         for (const pt of routePoints) {
             const dist = getLatLngDistance(c.lat, c.lon, pt[0], pt[1]);
@@ -3018,34 +3135,50 @@ async function showOfficialRoutes() {
         }
     }
     
+    // Place official bike routes in a dedicated pane strictly below the active route overlayPane (z-index 400)
+    // and render via Canvas in normal mode so large Front Range GIS layers stay fast and never steal clicks.
+    if (!map.getPane("bikeRoutesPane")) {
+        const pane = map.createPane("bikeRoutesPane");
+        pane.style.zIndex = 350;
+        pane.style.pointerEvents = "none";
+    }
+    if (!bikeRoutesCanvasRenderer) {
+        bikeRoutesCanvasRenderer = L.canvas({ pane: "bikeRoutesPane", padding: 0.5 });
+    }
+    const isFullDetail = requestedDetail === "full";
+
     // Draw GeoJSON layer
     bikeRoutesLayer = L.geoJSON(cachedBikeRoutesGeoJSON, {
+        pane: isFullDetail ? "overlayPane" : "bikeRoutesPane",
+        renderer: isFullDetail ? undefined : bikeRoutesCanvasRenderer,
+        interactive: isFullDetail,
         style: function (feature) {
             const props = feature.properties || {};
             const routeCategory = props.route_category;
             const type = props.FACILITYTYPE;
             const styleKey = routeCategory || type;
-            const color = OFFICIAL_ROUTE_COLORS[styleKey] || "#b0bec5";
+            const color = OFFICIAL_ROUTE_COLORS[styleKey] || "#94a3b8";
             const weight = OFFICIAL_ROUTE_CATEGORY_WEIGHTS[routeCategory]
-                || ((type === "Multi-Use Path" || type === "Bike Park Path" || type === "Soft Surface Trail") ? 4.5 : 3.5);
+                || ((type === "Multi-Use Path" || type === "Bike Park Path" || type === "Soft Surface Trail") ? 3.0 : 2.4);
             
             return {
                 color: color,
                 weight: weight,
-                opacity: 0.75,
+                opacity: 0.55,
                 lineCap: "round",
                 lineJoin: "round",
                 className: "official-bike-route-path"
             };
         },
         onEachFeature: function (feature, layer) {
+            if (!isFullDetail) return;
             const props = feature.properties || {};
             const routeCategory = props.route_category;
             const type = props.FACILITYTYPE;
             const baseWeight = OFFICIAL_ROUTE_CATEGORY_WEIGHTS[routeCategory]
-                || ((type === "Multi-Use Path" || type === "Bike Park Path" || type === "Soft Surface Trail") ? 4.5 : 3.5);
+                || ((type === "Multi-Use Path" || type === "Bike Park Path" || type === "Soft Surface Trail") ? 3.0 : 2.4);
 
-            if (requestedDetail === "full" && props.FACILITYTYPE) {
+            if (props.FACILITYTYPE) {
                 const cleanType = props.FACILITYTYPE.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
                 layer.bindTooltip(`
                     <strong>${props.name || "Official Bike Route"}</strong><br>
@@ -3056,18 +3189,18 @@ async function showOfficialRoutes() {
                 });
             }
             
-            // Hover effect
+            // Hover effect (debug full-detail mode only)
             layer.on("mouseover", function () {
                 layer.setStyle({
                     weight: baseWeight + 2,
-                    opacity: 1.0
+                    opacity: 0.9
                 });
             });
             
             layer.on("mouseout", function () {
                 layer.setStyle({
                     weight: baseWeight,
-                    opacity: 0.75
+                    opacity: 0.55
                 });
             });
         }

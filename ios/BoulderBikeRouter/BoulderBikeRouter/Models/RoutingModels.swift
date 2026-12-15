@@ -311,10 +311,16 @@ struct BackendConfig: Codable {
     let weights: [WeightConfig]
     let regions: [String: RoutingRegion]
     let defaultRegion: String
+    let unifiedRouting: Bool
+    let graphId: String?
+    let serviceBbox: [Double]?
 
     enum CodingKeys: String, CodingKey {
         case presets, weights, regions
         case defaultRegion = "default_region"
+        case unifiedRouting = "unified_routing"
+        case graphId = "graph_id"
+        case serviceBbox = "service_bbox"
     }
 
     init(from decoder: Decoder) throws {
@@ -340,6 +346,9 @@ struct BackendConfig: Codable {
         })
         defaultRegion = try container.decodeIfPresent(String.self, forKey: .defaultRegion)
             ?? (regions["boulder"] != nil ? "boulder" : regions.keys.sorted().first ?? "")
+        unifiedRouting = try container.decodeIfPresent(Bool.self, forKey: .unifiedRouting) ?? false
+        graphId = try container.decodeIfPresent(String.self, forKey: .graphId)
+        serviceBbox = try container.decodeIfPresent([Double].self, forKey: .serviceBbox)
     }
 }
 

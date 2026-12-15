@@ -6,7 +6,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-REGION="${1:-broomfield}"
+REGION="${1:-front_range}"
 PB_URL="http://localhost:8090"
 PB_SYNC_EMAIL="tmp-places-sync@boulder.lockdev.com"
 PB_SYNC_CREATED=0
@@ -43,11 +43,24 @@ PB_SYNC_CREATED=1
 echo "✓ Temporary credentials created."
 
 echo "Starting place synchronization..."
-POCKETBASE_URL="$PB_URL" \
-POCKETBASE_ADMIN_EMAIL="$PB_SYNC_EMAIL" \
-POCKETBASE_ADMIN_PASSWORD="$TEMP_PASS" \
-  ./venv/bin/python3 tools/sync_places.py \
-    --region "$REGION" \
-    "${@:2}"
+if [ -x "./venv/bin/python3" ]; then
+    POCKETBASE_URL="$PB_URL" \
+    POCKETBASE_ADMIN_EMAIL="$PB_SYNC_EMAIL" \
+    POCKETBASE_ADMIN_PASSWORD="$TEMP_PASS" \
+      ./venv/bin/python3 tools/sync_places.py \
+        --region "$REGION" \
+        "${@:2}"
+else
+    PB_NET=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$(docker compose ps -q pocketbase)")
+    BACKEND_IMG=$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q boulder-backend)")
+    docker run --rm --network "$PB_NET" \
+        -v "$PWD:/app:ro" -w /app \
+        -e POCKETBASE_URL="http://pocketbase:8090" \
+        -e POCKETBASE_ADMIN_EMAIL="$PB_SYNC_EMAIL" \
+        -e POCKETBASE_ADMIN_PASSWORD="$TEMP_PASS" \
+        "$BACKEND_IMG" python3 tools/sync_places.py \
+        --region "$REGION" \
+        "${@:2}"
+fi
 
 echo "✓ Place sync completed successfully!"

@@ -285,23 +285,24 @@ struct MapKitMapView: UIViewRepresentable {
 
             switch styleKey {
             case "paths":
-                renderer.strokeColor = UIColor(red: 0.0, green: 0.90, blue: 0.46, alpha: 0.75)
-                renderer.lineWidth = 4.5
+                // Cool sky blue background layer so emerald/mint active routes stand out clearly
+                renderer.strokeColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 0.55)
+                renderer.lineWidth = 3.0
             case "protected":
-                renderer.strokeColor = UIColor(red: 0.0, green: 0.90, blue: 1.0, alpha: 0.75)
-                renderer.lineWidth = 4.0
+                renderer.strokeColor = UIColor(red: 0.39, green: 0.40, blue: 0.95, alpha: 0.55)
+                renderer.lineWidth = 2.8
             case "lanes":
-                renderer.strokeColor = UIColor(red: 0.16, green: 0.47, blue: 1.0, alpha: 0.75)
-                renderer.lineWidth = 3.5
+                renderer.strokeColor = UIColor(red: 0.38, green: 0.65, blue: 0.98, alpha: 0.50)
+                renderer.lineWidth = 2.4
             case "designated":
-                renderer.strokeColor = UIColor(red: 0.70, green: 0.53, blue: 1.0, alpha: 0.75)
-                renderer.lineWidth = 3.5
+                renderer.strokeColor = UIColor(red: 0.75, green: 0.52, blue: 0.99, alpha: 0.50)
+                renderer.lineWidth = 2.4
             case "route", "history":
                 renderer.strokeColor = UIColor(Color.primaryMint)
-                renderer.lineWidth = styleKey == "route" ? 6.0 : 5.0
+                renderer.lineWidth = styleKey == "route" ? 6.5 : 5.0
             default:
-                renderer.strokeColor = UIColor(red: 0.56, green: 0.64, blue: 0.68, alpha: 0.72)
-                renderer.lineWidth = 3.0
+                renderer.strokeColor = UIColor(red: 0.58, green: 0.64, blue: 0.72, alpha: 0.45)
+                renderer.lineWidth = 2.0
             }
         }
 
