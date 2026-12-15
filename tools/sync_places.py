@@ -11,7 +11,7 @@ import time
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from backend.graph_cache import REGIONS
+from backend.graph_cache import REGIONS, UNIFIED_GRAPH_CONFIG, UNIFIED_GRAPH_ID
 
 DEFAULT_BBOX = "39.96,-105.30,40.09,-105.18"
 DEFAULT_PLACE_CACHE_FILE = "backend/boulder_place_osm_data.json"
@@ -254,26 +254,38 @@ def playground_payloads(cache_file):
         geometry = feature.get("geometry") or {}
         if properties.get("PLAYTYPE") != "Park Playground":
             continue
-        coords = (geometry.get("coordinates") or [[]])[0]
-        centroid = calculate_ring_centroid(coords)
-        if not centroid:
+        geom_type = geometry.get("type")
+        if geom_type == "Point":
+            coords = geometry.get("coordinates") or []
+            if len(coords) < 2:
+                continue
+            lng, lat = float(coords[0]), float(coords[1])
+        elif geom_type == "Polygon":
+            coords = (geometry.get("coordinates") or [[]])[0]
+            centroid = calculate_ring_centroid(coords)
+            if not centroid:
+                continue
+            lat, lng = centroid
+        else:
             continue
-        lat, lng = centroid
         object_id = properties.get("OBJECTID") or properties.get("GLOBALID") or properties.get("NAME")
         park_name = str(properties.get("PROPNAME") or "").strip()
         play_name = str(properties.get("NAME") or "").strip()
         name = park_name or play_name
         if not name:
             continue
+        source_region = str(properties.get("SOURCE_REGION") or "boulder").strip().lower()
+        osm_type = f"{source_region}_playground"
+        source = f"{source_region}_open_data"
         payloads.append({
-            "osm_type": "boulder_playground",
+            "osm_type": osm_type,
             "osm_id": str(object_id),
             "name": name,
             "search_name": normalize_search_name(name),
             "type": "playground",
             "lat": float(lat),
             "lng": float(lng),
-            "source": "boulder_open_data",
+            "source": source,
             "tags": {
                 "park_name": park_name,
                 "playground_name": play_name,
@@ -343,7 +355,7 @@ def sync_places(pb_url, headers, elements):
 
 def delete_generated_places(pb_url, headers):
     counts = {"deleted": 0, "failed": 0}
-    for source in ("osm", "boulder_open_data"):
+    for source in ("osm", "boulder_open_data", "broomfield_open_data"):
         while True:
             resp = requests.get(
                 f"{pb_url}/api/collections/places/records",
@@ -391,7 +403,11 @@ def sync_payloads(pb_url, headers, payloads):
 
 def main():
     parser = argparse.ArgumentParser(description="Sync open-data places into PocketBase.")
-    parser.add_argument("--region", choices=list(REGIONS.keys()), help="Target routing region (defines defaults for bbox/caches).")
+    parser.add_argument(
+        "--region",
+        choices=list(REGIONS.keys()) + [UNIFIED_GRAPH_ID],
+        help="Target routing region or unified front_range graph (defines defaults for bbox/caches).",
+    )
     parser.add_argument("--bbox", help="Overpass bbox as south,west,north,east. Overrides region default.")
     parser.add_argument("--pb-url", default=os.environ.get("POCKETBASE_URL", "http://127.0.0.1:8090"))
     parser.add_argument("--place-cache-file", help="Dedicated place-focused OSM JSON cache. Overrides region default.")
@@ -403,27 +419,35 @@ def main():
 
     # Determine parameter values based on region default or explicit overrides
     bbox = args.bbox
-    place_cache_file = args.place_cache_file
-    playground_cache_file = args.playground_cache_file
+    place_cache_files = [args.place_cache_file] if args.place_cache_file else []
+    playground_cache_files = [args.playground_cache_file] if args.playground_cache_file else []
 
-    if args.region:
+    if args.region == UNIFIED_GRAPH_ID:
+        if not bbox:
+            r_bbox = UNIFIED_GRAPH_CONFIG.get("bbox")
+            bbox = f"{r_bbox[0]},{r_bbox[1]},{r_bbox[2]},{r_bbox[3]}"
+        if not place_cache_files:
+            place_cache_files = [p for p in UNIFIED_GRAPH_CONFIG.get("place_cache_files", []) if p]
+        if not playground_cache_files:
+            playground_cache_files = [p for p in UNIFIED_GRAPH_CONFIG.get("playgrounds_cache_files", []) if p]
+    elif args.region:
         reg_config = REGIONS[args.region]
         if not bbox:
             r_bbox = reg_config.get("bbox")
             if r_bbox:
                 bbox = f"{r_bbox[0]},{r_bbox[1]},{r_bbox[2]},{r_bbox[3]}"
-        if not place_cache_file:
-            place_cache_file = os.path.join("backend", f"{args.region}_place_osm_data.json")
-        if not playground_cache_file:
-            playground_cache_file = reg_config.get("playgrounds_cache_file") or ""
+        if not place_cache_files:
+            place_cache_files = [os.path.join("backend", f"{args.region}_place_osm_data.json")]
+        if not playground_cache_files and reg_config.get("playgrounds_cache_file"):
+            playground_cache_files = [reg_config["playgrounds_cache_file"]]
     else:
         # Fall back to legacy default (Boulder) if no region is provided
         if not bbox:
             bbox = DEFAULT_BBOX
-        if not place_cache_file:
-            place_cache_file = DEFAULT_PLACE_CACHE_FILE
-        if not playground_cache_file:
-            playground_cache_file = DEFAULT_PLAYGROUND_CACHE_FILE
+        if not place_cache_files:
+            place_cache_files = [DEFAULT_PLACE_CACHE_FILE]
+        if not playground_cache_files:
+            playground_cache_files = [DEFAULT_PLAYGROUND_CACHE_FILE]
 
     pb_url = args.pb_url.rstrip("/")
     headers = auth_headers(
@@ -435,20 +459,27 @@ def main():
         deleted = delete_generated_places(pb_url, headers)
         print(f'Pruned generated places: {deleted["deleted"]} deleted, {deleted["failed"]} failed.')
 
+    elements = []
     if args.cache_file:
         print("Warning: --cache-file is deprecated for place search. Use --place-cache-file.", file=sys.stderr)
         elements = load_cached_osm_places(args.cache_file)
     else:
-        elements = load_or_fetch_osm_places(place_cache_file, bbox, args.refresh_place_cache)
+        for cache_path in place_cache_files:
+            if args.region == UNIFIED_GRAPH_ID and not os.path.exists(cache_path) and not args.refresh_place_cache:
+                continue
+            elements.extend(load_or_fetch_osm_places(cache_path, bbox, args.refresh_place_cache))
     counts = sync_places(pb_url, headers, elements)
-    playground_counts = sync_payloads(pb_url, headers, playground_payloads(playground_cache_file))
+    all_playgrounds = []
+    for pg_path in playground_cache_files:
+        all_playgrounds.extend(playground_payloads(pg_path))
+    playground_counts = sync_payloads(pb_url, headers, all_playgrounds)
     print(
         "OSM places sync complete: "
         f'{counts["created"]} created, {counts["updated"]} updated, '
         f'{counts["skipped"]} skipped, {counts["failed"]} failed.'
     )
     print(
-        "Boulder playground places sync complete: "
+        "Playground places sync complete: "
         f'{playground_counts["created"]} created, {playground_counts["updated"]} updated, '
         f'{playground_counts["skipped"]} skipped, {playground_counts["failed"]} failed.'
     )

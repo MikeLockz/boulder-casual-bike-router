@@ -16,7 +16,8 @@ class MapViewModel {
     var activeRegionId: String = "boulder"
     var unifiedRoutingEnabled: Bool = false
     var unifiedGraphId: String = "front_range"
-    var serviceBbox: [Double] = [39.88, -105.30, 40.09, -104.98]
+    var serviceBbox: [Double] = [39.85, -105.30, 40.105, -104.98]
+    var mapViewportCenter: CLLocationCoordinate2D?
     var defaultRegionId: String = "boulder"
     private var allRegionPresets: [PresetConfig] = []
     private(set) var hasManualRegionSelection = false
@@ -381,7 +382,7 @@ class MapViewModel {
     }
 
     private func applyActiveRegionResources() {
-        let allowedTypes: Set<String> = ["b180", "b360", "broomfield_loop", "us36_corridor"]
+        let allowedTypes: Set<String> = ["b180", "b360", "broomfield_loop", "us36_corridor", "corridor_loop"]
         let filtered = allRegionPresets.filter { preset in
             guard let routeType = preset.routeType, allowedTypes.contains(routeType) else { return false }
             if unifiedRoutingEnabled {
@@ -443,12 +444,17 @@ class MapViewModel {
             isWeightsLocked = true
             if preset.routeType == "us36_corridor" {
                 selectedStartName = "Table Mesa (US-36 Bikeway)"
+                selectedDestinationName = "Broomfield Commons"
             } else if preset.routeType == "broomfield_loop" {
                 selectedStartName = "Broomfield Commons"
+                selectedDestinationName = "Broomfield Commons"
+            } else if preset.routeType == "corridor_loop" {
+                selectedStartName = preset.name
+                selectedDestinationName = preset.name
             } else {
                 selectedStartName = "Valmont Bike Park"
+                selectedDestinationName = "Valmont Bike Park"
             }
-            selectedDestinationName = "Valmont Bike Park"
         } else {
             isWeightsLocked = false
             // Geocode dynamically and trigger route calculation
@@ -660,8 +666,19 @@ class MapViewModel {
             return
         }
 
+        let nearCoord: CLLocationCoordinate2D? = mapViewportCenter
+            ?? currentLocation
+            ?? routingRegions.first(where: { $0.id == activeRegionId }).map { region in
+                CLLocationCoordinate2D(latitude: region.center[0], longitude: region.center[1])
+            }
+
         do {
-            let suggestions = try await apiService.fetchPlaceSuggestions(query: normalized, target: target)
+            let suggestions = try await apiService.fetchPlaceSuggestions(
+                query: normalized,
+                target: target,
+                near: nearCoord,
+                region: activeRegionId
+            )
             await apiService.sendPlaceSearchAnalytics(PlaceSearchAnalyticsRequest(
                 query: normalized,
                 target: target,

@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Reproducible OSM tile sync & Geofabrik .osm.pbf clip utility for Front Range routing.
+
+Supports two data acquisition paths:
+1. Overpass API (default): Fetches compact highway JSON tiles for configured regions/corridors,
+   deduplicates elements across sub-bboxes, and invalidates the unified graph cache.
+2. Local Colorado .osm.pbf (--pbf): Clips a Geofabrik colorado-latest.osm.pbf using `osmium`
+   into the same Overpass-compatible JSON tile schema so Git can avoid storing giant Overpass
+   snapshots when building images or refreshing data.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+UNIFIED_GRAPH_ID = "front_range"
+
+
+def invalidate_unified_cache():
+    try:
+        from graph_cache import invalidate_graph_cache
+        return invalidate_graph_cache(UNIFIED_GRAPH_ID)
+    except Exception:
+        cache_dir = os.environ.get("GRAPH_CACHE_DIR", os.path.join(BACKEND_DIR, ".graph_cache"))
+        cache_path = os.path.join(cache_dir, f"{UNIFIED_GRAPH_ID}.graph-cache.pkl")
+        if os.path.exists(cache_path):
+            os.remove(cache_path)
+            return True, "invalidated"
+        return False, "no_cache_to_invalidate"
+
+OVERPASS_URLS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://z.overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+
+GEOFABRIK_COLORADO_PBF_URL = "https://download.geofabrik.de/north-america/us/colorado/colorado-latest.osm.pbf"
+
+# Each tile maps to an output JSON file in backend/ and one or more (south, west, north, east) bboxes.
+OSM_TILES = {
+    "boulder": {
+        "filename": "boulder_osm_data.json",
+        "bboxes": [(39.96, -105.30, 40.09, -105.18)],
+        "description": "City of Boulder & western foothills",
+    },
+    "broomfield": {
+        "filename": "broomfield_osm_data.json",
+        "bboxes": [(39.88, -105.17, 40.03, -104.98)],
+        "description": "Broomfield, Louisville, Lafayette, Superior core",
+    },
+    "corridor": {
+        "filename": "front_range_corridor_osm_data.json",
+        "bboxes": [
+            # Boulder-Broomfield seam: Marshall, Davidson Mesa, US-36 corridor, Gunbarrel east
+            (39.935, -105.190, 40.095, -105.155),
+            # North expansion: Erie, northern Lafayette, southern Niwot
+            (40.025, -105.185, 40.105, -104.980),
+            # South expansion: Westminster, Standley Lake, Big Dry Creek
+            (39.850, -105.175, 39.885, -104.980),
+        ],
+        "description": "Boulder-Broomfield seam + Erie, Gunbarrel, and Westminster corridors",
+    },
+    "longmont": {
+        "filename": "longmont_osm_data.json",
+        "bboxes": [(40.100, -105.200, 40.200, -105.030)],
+        "description": "Optional Niwot & Longmont northern extension",
+    },
+}
+
+
+def atomic_json_write(path, data):
+    directory = os.path.dirname(path)
+    with tempfile.NamedTemporaryFile("w", dir=directory, delete=False, suffix=".tmp") as handle:
+        json.dump(data, handle, separators=(",", ":"))
+        temp_path = handle.name
+    os.replace(temp_path, path)
+    os.chmod(path, 0o644)
+
+
+def compact_osm_element(element):
+    """Strip non-routing fields while keeping full topology and tags intact."""
+    el_type = element.get("type")
+    if el_type == "node":
+        compact = {
+            "type": "node",
+            "id": element["id"],
+            "lat": element["lat"],
+            "lon": element["lon"],
+        }
+        tags = element.get("tags")
+        if tags:
+            compact["tags"] = tags
+        return compact
+    if el_type == "way":
+        compact = {
+            "type": "way",
+            "id": element["id"],
+            "nodes": element.get("nodes", []),
+        }
+        tags = element.get("tags")
+        if tags:
+            compact["tags"] = tags
+        return compact
+    return None
+
+
+def merge_and_dedupe_elements(element_batches):
+    seen = set()
+    merged = []
+    for batch in element_batches:
+        for element in batch:
+            compact = compact_osm_element(element)
+            if not compact:
+                continue
+            key = (compact["type"], compact["id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(compact)
+    return merged
+
+
+def fetch_overpass_bbox(bbox):
+    s, w, n, e = bbox
+    query = f"""
+    [out:json][timeout:180];
+    (
+      way["highway"]({s},{w},{n},{e});
+    );
+    out body;
+    >;
+    out body qt;
+    """
+    payload = urllib.parse.urlencode({"data": query}).encode("utf-8")
+    errors = []
+    for url in OVERPASS_URLS:
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"User-Agent": "BoulderCasualBikeRouter/1.0 (OSM Tile Sync)"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=200) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data.get("elements", [])
+        except Exception as exc:
+            errors.append(f"{url}: {exc}")
+    raise RuntimeError("All Overpass endpoints failed: " + "; ".join(errors))
+
+
+def _run_osmium(args, mount_dirs):
+    """Run osmium locally if installed, otherwise via a disposable Docker container."""
+    osmium_bin = shutil.which("osmium")
+    if osmium_bin:
+        subprocess.run([osmium_bin, *args], check=True)
+        return
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        raise RuntimeError(
+            "osmium CLI (or docker) is required for --pbf mode. Install with "
+            "`brew install osmium-tool` or `apt-get install osmium-tool`."
+        )
+    cmd = [docker_bin, "run", "--rm"]
+    for host_dir in sorted(set(mount_dirs)):
+        abs_dir = os.path.abspath(host_dir)
+        cmd.extend(["-v", f"{abs_dir}:{abs_dir}"])
+    # Use a tiny Debian image installing osmium-tool on the fly if no prebuilt image is cached
+    osmium_image = os.environ.get("OSMIUM_DOCKER_IMAGE", "boulder-osmium-tool:local")
+    inspect = subprocess.run([docker_bin, "image", "inspect", osmium_image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if inspect.returncode != 0:
+        dockerfile = "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends osmium-tool && rm -rf /var/lib/apt/lists/*\nENTRYPOINT [\"osmium\"]\n"
+        subprocess.run([docker_bin, "build", "-t", osmium_image, "-"], input=dockerfile.encode("utf-8"), check=True)
+    cmd.append(osmium_image)
+    cmd.extend(args)
+    subprocess.run(cmd, check=True)
+
+
+def extract_tile_from_pbf(pbf_path, bboxes):
+    """Clip bboxes from a local .osm.pbf using osmium CLI into Overpass-compatible elements."""
+    abs_pbf = os.path.abspath(pbf_path)
+    if not os.path.exists(abs_pbf):
+        raise FileNotFoundError(f"PBF file not found: {abs_pbf}")
+
+    batches = []
+    with tempfile.TemporaryDirectory(prefix="osm-pbf-clip-") as tmpdir:
+        mount_dirs = [os.path.dirname(abs_pbf), tmpdir]
+        for idx, (s, w, n, e) in enumerate(bboxes):
+            clipped = os.path.join(tmpdir, f"clip_{idx}.osm.pbf")
+            filtered = os.path.join(tmpdir, f"highways_{idx}.osm.pbf")
+            opl_path = os.path.join(tmpdir, f"highways_{idx}.opl")
+            _run_osmium(
+                ["extract", "-b", f"{w},{s},{e},{n}", "--strategy=complete_ways", abs_pbf, "-o", clipped],
+                mount_dirs,
+            )
+            _run_osmium(
+                ["tags-filter", clipped, "w/highway", "-o", filtered],
+                mount_dirs,
+            )
+            _run_osmium(
+                ["cat", filtered, "-o", opl_path],
+                mount_dirs,
+            )
+            batches.append(_parse_opl_file(opl_path))
+    return merge_and_dedupe_elements(batches)
+
+
+def extract_places_from_pbf(pbf_path, bboxes):
+    """Clip named place POIs from a local .osm.pbf into place-sync JSON elements."""
+    abs_pbf = os.path.abspath(pbf_path)
+    if not os.path.exists(abs_pbf):
+        raise FileNotFoundError(f"PBF file not found: {abs_pbf}")
+
+    place_filters = [
+        "nwr/amenity",
+        "nwr/shop",
+        "nwr/tourism",
+        "nwr/leisure",
+        "nwr/natural",
+        "nwr/historic",
+        "nwr/public_transport",
+        "nwr/place",
+        "n/highway=bus_stop",
+        "nw/highway=pedestrian",
+        "nwr/highway=trailhead",
+    ]
+    batches = []
+    with tempfile.TemporaryDirectory(prefix="osm-pbf-places-") as tmpdir:
+        mount_dirs = [os.path.dirname(abs_pbf), tmpdir]
+        for idx, (s, w, n, e) in enumerate(bboxes):
+            clipped = os.path.join(tmpdir, f"clip_{idx}.osm.pbf")
+            filtered = os.path.join(tmpdir, f"places_{idx}.osm.pbf")
+            opl_path = os.path.join(tmpdir, f"places_{idx}.opl")
+            _run_osmium(
+                ["extract", "-b", f"{w},{s},{e},{n}", "--strategy=complete_ways", abs_pbf, "-o", clipped],
+                mount_dirs,
+            )
+            _run_osmium(
+                ["tags-filter", clipped, *place_filters, "-o", filtered],
+                mount_dirs,
+            )
+            _run_osmium(
+                ["cat", filtered, "-o", opl_path],
+                mount_dirs,
+            )
+            batches.append(_parse_opl_file(opl_path))
+
+    # Build node coordinate lookup so ways get center coordinates and only named POIs are saved
+    node_coords = {}
+    raw_elements = merge_and_dedupe_elements(batches)
+    for el in raw_elements:
+        if el["type"] == "node":
+            node_coords[el["id"]] = (el["lat"], el["lon"])
+
+    places = []
+    for el in raw_elements:
+        tags = el.get("tags") or {}
+        if not tags.get("name"):
+            continue
+        if el["type"] == "node":
+            places.append(el)
+        elif el["type"] == "way":
+            coords = [node_coords[nid] for nid in el.get("nodes", []) if nid in node_coords]
+            if not coords:
+                continue
+            lat = round(sum(c[0] for c in coords) / len(coords), 6)
+            lon = round(sum(c[1] for c in coords) / len(coords), 6)
+            places.append({
+                "type": "way",
+                "id": el["id"],
+                "center": {"lat": lat, "lon": lon},
+                "tags": tags,
+            })
+    return places
+
+
+def _decode_opl_tags(tag_token):
+    if not tag_token or tag_token == "T":
+        return {}
+    tags = {}
+    for pair in tag_token[1:].split(","):
+        if "=" not in pair:
+            continue
+        k, v = pair.split("=", 1)
+        tags[urllib.parse.unquote(k)] = urllib.parse.unquote(v)
+    return tags
+
+
+def _parse_opl_file(opl_path):
+    """Parse osmium OPL output into Overpass-compatible node/way dicts."""
+    elements = []
+    with open(opl_path, "r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            tokens = line.split(" ")
+            kind = tokens[0][0]
+            el_id = int(tokens[0][1:])
+            tags = {}
+            lat = lon = None
+            nodes = []
+            for tok in tokens[1:]:
+                if tok.startswith("T"):
+                    tags = _decode_opl_tags(tok)
+                elif tok.startswith("x"):
+                    lon = float(tok[1:])
+                elif tok.startswith("y"):
+                    lat = float(tok[1:])
+                elif tok.startswith("N"):
+                    raw_nodes = tok[1:]
+                    if raw_nodes:
+                        nodes = [int(n[1:]) for n in raw_nodes.split(",") if n.startswith("n")]
+            if kind == "n" and lat is not None and lon is not None:
+                el = {"type": "node", "id": el_id, "lat": lat, "lon": lon}
+                if tags:
+                    el["tags"] = tags
+                elements.append(el)
+            elif kind == "w" and nodes:
+                el = {"type": "way", "id": el_id, "nodes": nodes}
+                if tags:
+                    el["tags"] = tags
+                elements.append(el)
+    return elements
+
+
+def sync_tile(tile_name, backend_dir=BACKEND_DIR, pbf_path=None):
+    tile = OSM_TILES[tile_name]
+    out_path = os.path.join(backend_dir, tile["filename"])
+    if pbf_path:
+        print(f"[OSM] Extracting tile '{tile_name}' from {pbf_path}...")
+        elements = extract_tile_from_pbf(pbf_path, tile["bboxes"])
+    else:
+        print(f"[OSM] Fetching tile '{tile_name}' ({len(tile['bboxes'])} bbox(es)) from Overpass...")
+        batches = []
+        for idx, bbox in enumerate(tile["bboxes"], 1):
+            print(f"  - bbox {idx}/{len(tile['bboxes'])}: {bbox}")
+            batches.append(fetch_overpass_bbox(bbox))
+        elements = merge_and_dedupe_elements(batches)
+
+    node_count = sum(1 for el in elements if el["type"] == "node")
+    way_count = sum(1 for el in elements if el["type"] == "way")
+    if node_count == 0 or way_count == 0:
+        raise ValueError(f"Tile '{tile_name}' produced empty OSM data (nodes={node_count}, ways={way_count})")
+
+    atomic_json_write(out_path, {"elements": elements})
+    size_mb = os.path.getsize(out_path) / (1024 * 1024)
+    print(f"[OSM] Saved {tile['filename']} ({node_count:,} nodes, {way_count:,} ways, {size_mb:.2f} MB)")
+    return out_path
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Sync Front Range OSM routing tiles via Overpass or local .osm.pbf")
+    parser.add_argument(
+        "--tile",
+        action="append",
+        choices=list(OSM_TILES.keys()),
+        help="Tile(s) to refresh (default: corridor). Repeat flag for multiple tiles.",
+    )
+    parser.add_argument(
+        "--pbf",
+        help=f"Optional local Colorado .osm.pbf path (e.g. from {GEOFABRIK_COLORADO_PBF_URL})",
+    )
+    parser.add_argument(
+        "--places",
+        action="store_true",
+        help="Also extract named place POIs into backend/<tile>_place_osm_data.json (requires --pbf)",
+    )
+    args = parser.parse_args()
+    tiles = args.tile or ["corridor"]
+
+    replaced = False
+    try:
+        for tile_name in tiles:
+            sync_tile(tile_name, BACKEND_DIR, pbf_path=args.pbf)
+            replaced = True
+            if args.places:
+                if not args.pbf:
+                    raise RuntimeError("--places extraction requires --pbf")
+                places = extract_places_from_pbf(args.pbf, OSM_TILES[tile_name]["bboxes"])
+                places_path = os.path.join(BACKEND_DIR, f"{tile_name}_place_osm_data.json")
+                atomic_json_write(places_path, {"elements": places})
+                size_mb = os.path.getsize(places_path) / (1024 * 1024)
+                print(f"[OSM] Saved {os.path.basename(places_path)} ({len(places):,} places, {size_mb:.2f} MB)")
+    finally:
+        if replaced:
+            ok, reason = invalidate_unified_cache()
+            print(f"[OSM] Proactively invalidated unified graph cache ({UNIFIED_GRAPH_ID}): {reason}")
+
+
+if __name__ == "__main__":
+    main()

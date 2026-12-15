@@ -275,6 +275,105 @@ class MultiRegionContractTests(unittest.TestCase):
         _, quiet_cost = router.edge_cost_components(quiet_crossing, router.DEFAULT_WEIGHTS)
         self.assertGreater(arterial_cost, quiet_cost + 80.0)
 
+    def test_gis_source_priority_city_beats_county_beats_regional(self):
+        nodes = {
+            "a": {"lat": 39.9750, "lon": -105.1320},
+            "b": {"lat": 39.9760, "lon": -105.1320},
+        }
+        # County BLTS is closer (1m), City GIS is farther (6m) — City must still win!
+        stress_index = router.SpatialGridIndex(cell_size=0.001)
+        stress_index.add_segment(
+            39.9750, -105.13201, 39.9760, -105.13201, 1,
+            {"BIKESTRESS": "High", "FACILITYTYPE": "None", "SOURCE_PRIORITY": 20},
+        )
+        stress_index.add_segment(
+            39.9750, -105.13206, 39.9760, -105.13206, 2,
+            {"BIKESTRESS": "Low", "FACILITYTYPE": "Designated Bike Route", "SOURCE_PRIORITY": 10},
+        )
+        stress_index.add_segment(
+            39.9750, -105.13200, 39.9760, -105.13200, 3,
+            {"BIKESTRESS": "Medium", "FACILITYTYPE": "On-Street Bike Lane", "SOURCE_PRIORITY": 30},
+        )
+        stress, facility = router.match_stress_for_edge("a", "b", nodes, stress_index)
+        self.assertEqual(stress, "Low")
+        self.assertEqual(facility, "Designated Bike Route")
+
+        # When only County (20) and DRCOG (30) overlap, County beats DRCOG even if DRCOG is closer.
+        off_index = router.SpatialGridIndex(cell_size=0.001)
+        off_index.add_segment(
+            39.9750, -105.13200, 39.9760, -105.13200, 1,
+            {"FACILITYTYPE": "Soft Surface Trail", "BICYCLES": "Yes", "EBIKE": "Yes", "SOURCE_PRIORITY": 30},
+        )
+        off_index.add_segment(
+            39.9750, -105.13205, 39.9760, -105.13205, 2,
+            {"FACILITYTYPE": "Multi-Use Path", "BICYCLES": "Yes", "EBIKE": "No", "SOURCE_PRIORITY": 20},
+        )
+        off_type, bikes, ebike = router.match_offstreet_for_edge("a", "b", nodes, off_index)
+        self.assertEqual(off_type, "Multi-Use Path")
+        self.assertEqual(bikes, "Yes")
+        self.assertEqual(ebike, "No")
+
+    def test_regional_gis_normalizers_emit_canonical_properties_and_priorities(self):
+        geom = {"type": "LineString", "coordinates": [[-105.13, 39.97], [-105.13, 39.98]]}
+        bc_arterial = sync_gis_data.normalize_boulder_county_street_blts({
+            "geometry": geom,
+            "properties": {"FEATURETYPECODE": "A25", "SPEEDLIMIT": 45, "LABELNAME": "South Boulder Rd"},
+        })
+        self.assertEqual(bc_arterial["properties"]["BIKESTRESS"], "High")
+        self.assertEqual(bc_arterial["properties"]["SOURCE_PRIORITY"], sync_gis_data.SOURCE_PRIORITY_COUNTY)
+
+        bc_local = sync_gis_data.normalize_boulder_county_street_blts({
+            "geometry": geom,
+            "properties": {"FEATURETYPECODE": "A40", "SPEEDLIMIT": 25, "LABELNAME": "Spruce St"},
+        })
+        self.assertEqual(bc_local["properties"]["BIKESTRESS"], "Low")
+
+        s_feat, o_feat = sync_gis_data.normalize_boulder_county_bikelinks({
+            "geometry": geom,
+            "properties": {"BIKELINKSCLASS": 3, "LOCATION": "Louisville"},
+        })
+        self.assertIsNone(s_feat)
+        self.assertEqual(o_feat["properties"]["FACILITYTYPE"], "Multi-Use Path")
+        self.assertEqual(o_feat["properties"]["SOURCE_PRIORITY"], sync_gis_data.SOURCE_PRIORITY_COUNTY)
+
+        d_stress, d_off = sync_gis_data.normalize_drcog_facility({
+            "geometry": geom,
+            "properties": {"status": "EXISTING", "fac_type": "SEPARATED BICYCLE LANE", "name": "Coal Creek", "surface": "PAVED"},
+        })
+        self.assertIsNone(d_off)
+        self.assertEqual(d_stress["properties"]["FACILITYTYPE"], "Protected Bike Lane")
+        self.assertEqual(d_stress["properties"]["SOURCE_PRIORITY"], sync_gis_data.SOURCE_PRIORITY_REGIONAL)
+
+        d_stress2, d_off2 = sync_gis_data.normalize_drcog_facility({
+            "geometry": geom,
+            "properties": {"status": "EXISTING", "fac_type": "SHARED USE PATH", "name": "Big Dry Creek", "surface": "PAVED"},
+        })
+        self.assertIsNone(d_stress2)
+        self.assertEqual(d_off2["properties"]["FACILITYTYPE"], "Multi-Use Path")
+
+        pg = sync_gis_data.normalize_broomfield_park_playground({
+            "geometry": {"type": "Point", "coordinates": [-105.08, 39.92]},
+            "properties": {"OBJECTID": 1, "PLACE_NAME": "Community Park", "AMENITIES": "Playground, Restrooms"},
+        })
+        self.assertEqual(pg["properties"]["PLAYTYPE"], "Park Playground")
+        self.assertEqual(pg["properties"]["PROPNAME"], "Community Park")
+
+    def test_autocomplete_viewport_boost_and_spatial_clustering(self):
+        records = [
+            {"id": "b1", "name": "Community Park", "type": "park", "lat": 40.020, "lng": -105.250, "source": "osm"},
+            {"id": "b2", "name": "Community Park", "type": "park", "lat": 40.0205, "lng": -105.2502, "source": "osm"},
+            {"id": "br1", "name": "Community Park", "type": "park", "lat": 39.919, "lng": -105.086, "source": "osm"},
+        ]
+        # Distinct towns must not merge into a midpoint, and viewport near Broomfield ranks Broomfield first
+        broomfield_ranked = router.aggregate_place_records(records, "community park", 5, ref_coord=(39.92, -105.08))
+        self.assertEqual(len(broomfield_ranked), 2)
+        self.assertEqual(broomfield_ranked[0]["id"], "br1")
+        self.assertAlmostEqual(broomfield_ranked[0]["lat"], 39.919, places=3)
+
+        boulder_ranked = router.aggregate_place_records(records, "community park", 5, ref_coord=(40.02, -105.25))
+        self.assertEqual(len(boulder_ranked), 2)
+        self.assertIn(boulder_ranked[0]["id"], {"b1", "b2"})
+
 
 if __name__ == "__main__":
     unittest.main()

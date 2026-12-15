@@ -595,11 +595,43 @@ struct MainMapView: View {
     
     private var routePlanningPanel: some View {
         VStack(spacing: 14) {
-            HStack {
+            HStack(spacing: 10) {
                 Text("Route Planner")
                     .font(.headline)
                     .foregroundColor(.mintGlow)
-                
+
+                if viewModel.routingRegions.count > 1 {
+                    Menu {
+                        ForEach(viewModel.routingRegions) { region in
+                            Button {
+                                viewModel.setActiveRegion(region.id, manual: true)
+                            } label: {
+                                if region.id == viewModel.activeRegionId {
+                                    Label(region.name, systemImage: "checkmark")
+                                } else {
+                                    Text(region.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "map")
+                                .font(.caption2)
+                            Text(viewModel.routingRegions.first(where: { $0.id == viewModel.activeRegionId })?.name ?? "Area")
+                                .font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .foregroundColor(.primaryMint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primaryMint.opacity(0.12))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.primaryMint.opacity(0.3), lineWidth: 1))
+                    }
+                    .accessibilityLabel("Switch map area")
+                }
+
                 Spacer()
                 
                 Button(action: {
@@ -932,6 +964,9 @@ struct MainMapView: View {
     }
 
     private func schedulePlaceAutocomplete(target: String, query: String) {
+        if let center = cameraPosition.camera?.centerCoordinate ?? cameraPosition.region?.center {
+            viewModel.mapViewportCenter = center
+        }
         if parseCoordinate(from: query) != nil {
             Task { @MainActor in
                 viewModel.clearPlaceSuggestions(target: target)

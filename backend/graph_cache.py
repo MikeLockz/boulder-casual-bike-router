@@ -13,7 +13,7 @@ import networkx as nx
 GRAPH_CACHE_FORMAT_VERSION = 1
 
 # GRAPH_BUILD_VERSION should be bumped whenever the graph building or weighting logic in app.py changes.
-GRAPH_BUILD_VERSION = 11
+GRAPH_BUILD_VERSION = 12
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 GRAPH_CACHE_DIR = os.path.join(BACKEND_DIR, ".graph_cache")
@@ -21,11 +21,11 @@ GRAPH_CACHE_DIR = os.path.join(BACKEND_DIR, ".graph_cache")
 # --- Configuration & Defaults ---
 # Moved from app.py to prevent circular imports during CLI/sync usage.
 UNIFIED_GRAPH_ID = "front_range"
-UNIFIED_SERVICE_BBOX = (39.88, -105.30, 40.09, -104.98)
+UNIFIED_SERVICE_BBOX = (39.85, -105.30, 40.105, -104.98)
 
-# Unified graph configuration merges OSM tiles and pluggable municipal GIS overlays
-# into a single connected routing graph covering Boulder, Superior, Louisville,
-# Lafayette, Broomfield, and surrounding corridors.
+# Unified graph configuration merges OSM tiles and pluggable municipal/county/regional GIS
+# overlays into a single connected routing graph covering Boulder, Superior, Louisville,
+# Lafayette, Erie, Gunbarrel, Broomfield, Westminster, and surrounding corridors.
 UNIFIED_GRAPH_CONFIG = {
     "id": UNIFIED_GRAPH_ID,
     "name": "Boulder & Broomfield",
@@ -36,21 +36,28 @@ UNIFIED_GRAPH_CONFIG = {
     "osm_cache_files": [
         os.path.join(BACKEND_DIR, "boulder_osm_data.json"),
         os.path.join(BACKEND_DIR, "broomfield_osm_data.json"),
+        os.path.join(BACKEND_DIR, "front_range_corridor_osm_data.json"),
     ],
     "stress_cache_files": [
         os.path.join(BACKEND_DIR, "boulder_bike_stress_data.json"),
         os.path.join(BACKEND_DIR, "broomfield_bike_stress_data.json"),
+        os.path.join(BACKEND_DIR, "boulder_county_bike_stress_data.json"),
+        os.path.join(BACKEND_DIR, "drcog_bike_stress_data.json"),
     ],
     "offstreet_cache_files": [
         os.path.join(BACKEND_DIR, "boulder_bike_offstreet_data.json"),
         os.path.join(BACKEND_DIR, "broomfield_bike_offstreet_data.json"),
+        os.path.join(BACKEND_DIR, "boulder_county_bike_offstreet_data.json"),
+        os.path.join(BACKEND_DIR, "drcog_bike_offstreet_data.json"),
     ],
     "playgrounds_cache_files": [
         os.path.join(BACKEND_DIR, "boulder_playground_data.json"),
+        os.path.join(BACKEND_DIR, "broomfield_playground_data.json"),
     ],
     "place_cache_files": [
         os.path.join(BACKEND_DIR, "boulder_place_osm_data.json"),
         os.path.join(BACKEND_DIR, "broomfield_place_osm_data.json"),
+        os.path.join(BACKEND_DIR, "corridor_place_osm_data.json"),
     ],
 }
 
@@ -80,7 +87,7 @@ REGIONS = {
         "capabilities": {"playgrounds": True, "official_routes": True},
         "build_priority": 1,
         "osm_cache_file": os.path.join(BACKEND_DIR, "broomfield_osm_data.json"),
-        "playgrounds_cache_file": None,
+        "playgrounds_cache_file": os.path.join(BACKEND_DIR, "broomfield_playground_data.json"),
         "stress_cache_file": os.path.join(BACKEND_DIR, "broomfield_bike_stress_data.json"),
         "offstreet_cache_file": os.path.join(BACKEND_DIR, "broomfield_bike_offstreet_data.json"),
         "playground_url": None,

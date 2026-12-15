@@ -141,7 +141,7 @@ METRIC_ROUTE_EVENTS = {
     "navigation_started",
     "navigation_ended",
 }
-METRIC_ROUTE_TYPES = {"dynamic", "b180", "b360", "broomfield_loop", "us36_corridor", "custom"}
+METRIC_ROUTE_TYPES = {"dynamic", "b180", "b360", "broomfield_loop", "us36_corridor", "corridor_loop", "playgrounds", "custom"}
 METRIC_SEARCH_TARGETS = {"start", "end", "waypoint"}
 METRIC_ANALYTICS_COLLECTIONS = {"place_search_events", "route_analytics_events"}
 
@@ -889,7 +889,15 @@ class SpatialGridIndex:
                     self.grid[cell_key] = []
                 self.grid[cell_key].append(segment_data)
 
-    def query_nearest_with_bearing(self, lat, lon, osm_bearing, max_dist_meters=15.0, bearing_tolerance=30.0):
+    def query_nearest_with_bearing(
+        self,
+        lat,
+        lon,
+        osm_bearing,
+        max_dist_meters=15.0,
+        bearing_tolerance=30.0,
+        use_source_priority=False,
+    ):
         cell_x, cell_y = self._get_cell(lat, lon)
         candidates = []
         
@@ -903,7 +911,7 @@ class SpatialGridIndex:
             return None
             
         best_candidate = None
-        min_dist = float('inf')
+        best_rank = (999999, float("inf"))
         checked_segments = set()
         
         for lat1, lon1, lat2, lon2, feat_idx, props, gis_bearing in candidates:
@@ -916,13 +924,15 @@ class SpatialGridIndex:
                 continue
                 
             dist = point_to_segment_distance((lat, lon), (lat1, lon1), (lat2, lon2))
-            if dist < min_dist:
-                min_dist = dist
+            if dist > max_dist_meters:
+                continue
+            priority = int(props.get("SOURCE_PRIORITY") or 10) if use_source_priority else 10
+            rank = (priority, dist)
+            if rank < best_rank:
+                best_rank = rank
                 best_candidate = (props, dist)
                 
-        if min_dist <= max_dist_meters:
-            return best_candidate
-        return None
+        return best_candidate
 
 
 def calculate_centroid(pts):
@@ -1115,9 +1125,9 @@ def infer_osm_roadway_stress(tags, is_major_way):
 def match_stress_for_edge(u, v, nodes, spatial_index):
     """Returns (stress_level, facility_type) from canonical GIS stress/facility layers.
 
-    Independently selects the nearest bearing-matched non-None stress and facility
-    so layered municipal datasets (e.g. Streets + Bike_Lanes + Low_Stress_Network)
-    merge cleanly without clobbering each other.
+    Uses source-priority precedence (City GIS=10 < County BLTS=20 < Regional DRCOG=30)
+    with nearest distance tie-breaking within each tier, while independently merging
+    non-None stress and facility attributes across layers.
     """
     if not spatial_index or u not in nodes or v not in nodes:
         return "None", "None"
@@ -1129,9 +1139,9 @@ def match_stress_for_edge(u, v, nodes, spatial_index):
     cell_x, cell_y = spatial_index._get_cell(midpoint[0], midpoint[1])
 
     best_stress = "None"
-    best_stress_dist = 15.0
+    best_stress_rank = (999999, 15.0)
     best_facility = "None"
-    best_facility_dist = 15.0
+    best_facility_rank = (999999, 15.0)
     checked_segments = set()
 
     for dx in (-1, 0, 1):
@@ -1149,13 +1159,15 @@ def match_stress_for_edge(u, v, nodes, spatial_index):
                 if dist > 15.0:
                     continue
 
+                priority = int(props.get("SOURCE_PRIORITY") or 10)
+                rank = (priority, dist)
                 stress = props.get("BIKESTRESS") or "None"
                 facility = props.get("FACILITYTYPE") or "None"
-                if stress != "None" and dist < best_stress_dist:
-                    best_stress_dist = dist
+                if stress != "None" and rank < best_stress_rank:
+                    best_stress_rank = rank
                     best_stress = stress
-                if facility != "None" and dist < best_facility_dist:
-                    best_facility_dist = dist
+                if facility != "None" and rank < best_facility_rank:
+                    best_facility_rank = rank
                     best_facility = facility
 
     return best_stress, best_facility
@@ -1205,7 +1217,8 @@ def match_offstreet_for_edge(u, v, nodes, spatial_index):
 
     match = spatial_index.query_nearest_with_bearing(
         midpoint[0], midpoint[1], osm_bearing,
-        max_dist_meters=15.0, bearing_tolerance=30.0
+        max_dist_meters=15.0, bearing_tolerance=30.0,
+        use_source_priority=True,
     )
     if match:
         props, dist = match
@@ -2774,8 +2787,22 @@ ROUTE_PRESETS = [
         "region": "broomfield"
     },
     {
+        "name": "Broomfield Big Dry Creek Greenway",
+        "desc": "13 mi low-stress trail loop via Interlocken, Commons & Sheridan Underpass",
+        "start": [39.927, -105.080],
+        "end": [39.927, -105.080],
+        "waypoints": [
+            [39.9255, -105.0595],
+            [39.9145, -105.0525],
+            [39.9110, -105.0890],
+            [39.9300, -105.1060]
+        ],
+        "route_type": "broomfield_loop",
+        "region": "broomfield"
+    },
+    {
         "name": "US-36 Bikeway: Boulder to Broomfield",
-        "desc": "12 mi paved corridor via Superior & Interlocken",
+        "desc": "16.5 mi paved corridor via Superior & Interlocken",
         "start": [40.0085, -105.2435],
         "end": [39.927, -105.080],
         "waypoints": [
@@ -2783,6 +2810,27 @@ ROUTE_PRESETS = [
             [39.946, -105.125]
         ],
         "route_type": "us36_corridor",
+        "region": UNIFIED_GRAPH_ID
+    },
+    {
+        "name": "Boulder to Louisville & Lafayette",
+        "desc": "13 mi scenic corridor via Davidson Mesa & Coal Creek Trail",
+        "start": [39.9985, -105.2470],
+        "end": [39.9945, -105.0895],
+        "waypoints": [
+            [39.9745, -105.1675],
+            [39.9780, -105.1325]
+        ],
+        "route_type": "corridor_loop",
+        "region": UNIFIED_GRAPH_ID
+    },
+    {
+        "name": "Lafayette to Erie via Coal Creek",
+        "desc": "7 mi paved trail corridor north to Old Town Erie",
+        "start": [39.9945, -105.0895],
+        "end": [40.0503, -105.0500],
+        "waypoints": [],
+        "route_type": "corridor_loop",
         "region": UNIFIED_GRAPH_ID
     }
 ]
@@ -2919,7 +2967,7 @@ def get_unified_playgrounds():
         for f in features:
             prop = f.get("properties", {})
             geom = f.get("geometry", {})
-            if prop.get("PLAYTYPE") == "Park Playground" and geom and geom.get("type") == "Polygon":
+            if prop.get("PLAYTYPE") == "Park Playground" and geom and geom.get("type") in {"Polygon", "Point"}:
                 playgrounds.append(f)
 
         park_counts = Counter(f["properties"].get("PROPNAME", "") for f in playgrounds)
@@ -2927,8 +2975,12 @@ def get_unified_playgrounds():
             prop = f["properties"]
             park_name = prop.get("PROPNAME", "Unnamed Park")
             play_name = prop.get("NAME", "Unnamed Playground")
-            coords = f["geometry"]["coordinates"][0]
-            lat, lon = calculate_centroid(coords)
+            geom = f["geometry"]
+            if geom.get("type") == "Point":
+                lon, lat = geom["coordinates"][:2]
+            else:
+                coords = geom["coordinates"][0]
+                lat, lon = calculate_centroid(coords)
 
             if park_counts[park_name] == 1:
                 display_name = park_name
@@ -3252,9 +3304,9 @@ PLACE_TYPE_PRIORITY = {
 def place_type_priority(place_type):
     return PLACE_TYPE_PRIORITY.get(str(place_type or "").lower(), 60)
 
-def place_match_score(record, query):
+def place_match_score(record, query, ref_coord=None):
     name = normalize_place_query(record.get("name", ""))
-    score = 0
+    score = 0.0
     if record.get("_fuzzy_score") is not None:
         score -= float(record.get("_fuzzy_score") or 0) * 75
     if name == query:
@@ -3264,11 +3316,20 @@ def place_match_score(record, query):
     elif f" {query}" in name:
         score -= 25
     score += place_type_priority(record.get("type"))
+    if ref_coord is not None:
+        try:
+            lat = float(record.get("lat"))
+            lng = float(record.get("lng"))
+            dist_km = haversine_distance(ref_coord, (lat, lng)) / 1000.0
+            # Smoothly favor places near the active map viewport without overriding strong name matches
+            score += min(dist_km, 25.0) * 1.4
+        except (TypeError, ValueError):
+            pass
     score += min(len(name), 80) / 100.0
     return score
 
-def aggregate_place_records(records, query, limit):
-    grouped = {}
+def aggregate_place_records(records, query, limit, ref_coord=None):
+    clusters_by_name = {}
     for record in records:
         name = str(record.get("name") or "").strip()
         lat = record.get("lat")
@@ -3281,11 +3342,22 @@ def aggregate_place_records(records, query, limit):
         except (TypeError, ValueError):
             continue
 
-        key = normalize_place_query(name)
-        existing = grouped.get(key)
-        score = place_match_score(record, query)
-        if not existing:
-            grouped[key] = {
+        name_key = normalize_place_query(name)
+        score = place_match_score(record, query, ref_coord=ref_coord)
+        clusters = clusters_by_name.setdefault(name_key, [])
+
+        # Merge only nearby duplicate OSM/GIS entries (<= 400m) so same-named places in
+        # different towns (e.g. Boulder vs Broomfield Community Park) stay distinct.
+        matched_cluster = None
+        for cluster in clusters:
+            c_lat = cluster["lat_total"] / cluster["count"]
+            c_lng = cluster["lng_total"] / cluster["count"]
+            if haversine_distance((c_lat, c_lng), (lat, lng)) <= 400.0:
+                matched_cluster = cluster
+                break
+
+        if matched_cluster is None:
+            clusters.append({
                 "id": record.get("id"),
                 "name": name,
                 "type": record.get("type") or "place",
@@ -3294,33 +3366,34 @@ def aggregate_place_records(records, query, limit):
                 "count": 1,
                 "source": record.get("source") or "osm",
                 "score": score,
-            }
+            })
             continue
 
-        existing["lat_total"] += lat
-        existing["lng_total"] += lng
-        existing["count"] += 1
-        if score < existing["score"]:
-            existing["id"] = record.get("id")
-            existing["type"] = record.get("type") or existing["type"]
-            existing["source"] = record.get("source") or existing["source"]
-            existing["score"] = score
+        matched_cluster["lat_total"] += lat
+        matched_cluster["lng_total"] += lng
+        matched_cluster["count"] += 1
+        if score < matched_cluster["score"]:
+            matched_cluster["id"] = record.get("id")
+            matched_cluster["type"] = record.get("type") or matched_cluster["type"]
+            matched_cluster["source"] = record.get("source") or matched_cluster["source"]
+            matched_cluster["score"] = score
 
     results = []
-    for item in grouped.values():
-        count = item["count"]
-        results.append({
-            "id": item["id"],
-            "name": item["name"],
-            "type": item["type"],
-            "lat": item["lat_total"] / count,
-            "lng": item["lng_total"] / count,
-            "source": item["source"],
-            "match_count": count,
-        })
+    for clusters in clusters_by_name.values():
+        for item in clusters:
+            count = item["count"]
+            results.append({
+                "id": item["id"],
+                "name": item["name"],
+                "type": item["type"],
+                "lat": item["lat_total"] / count,
+                "lng": item["lng_total"] / count,
+                "source": item["source"],
+                "match_count": count,
+            })
 
     results.sort(key=lambda item: (
-        place_match_score(item, query),
+        place_match_score(item, query, ref_coord=ref_coord),
         normalize_place_query(item.get("name", ""))
     ))
     return results[:limit]
@@ -3373,6 +3446,15 @@ def autocomplete_places():
         return jsonify([])
 
     limit = clamp_number(request.args.get("limit", 10), 1, 25) or 10
+    ref_coord = None
+    lat_param = clean_optional_number(request.args.get("lat"))
+    lng_param = clean_optional_number(request.args.get("lng") or request.args.get("lon"))
+    if lat_param is not None and lng_param is not None and -90 <= lat_param <= 90 and -180 <= lng_param <= 180:
+        ref_coord = (lat_param, lng_param)
+    else:
+        region_param = str(request.args.get("region") or "").strip().lower()
+        if region_param in REGIONS:
+            ref_coord = tuple(REGIONS[region_param]["center"])
     pb_url = os.environ.get("POCKETBASE_URL", "http://127.0.0.1:8090")
     escaped_query = escape_pocketbase_filter_value(query)
 
@@ -3396,7 +3478,7 @@ def autocomplete_places():
             records, fuzzy_resp = fetch_fuzzy_place_candidates(pb_url, query)
             if fuzzy_resp is not None:
                 return jsonify({"error": f"PocketBase returned {fuzzy_resp.status_code}: {fuzzy_resp.text}"}), fuzzy_resp.status_code
-        results = aggregate_place_records(records, query, int(limit))
+        results = aggregate_place_records(records, query, int(limit), ref_coord=ref_coord)
         record_place_search_event(
             query,
             limit=limit,

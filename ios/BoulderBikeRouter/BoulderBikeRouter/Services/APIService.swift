@@ -408,7 +408,13 @@ class APIService {
     }
 
     /// Fetch place autocomplete suggestions for route planning.
-    func fetchPlaceSuggestions(query: String, target: String? = nil, limit: Int = 8) async throws -> [PlaceSuggestion] {
+    func fetchPlaceSuggestions(
+        query: String,
+        target: String? = nil,
+        limit: Int = 8,
+        near: CLLocationCoordinate2D? = nil,
+        region: String? = nil
+    ) async throws -> [PlaceSuggestion] {
         guard let baseURL = URL(string: baseURLLabel),
               let autocompleteURL = URL(string: "/api/autocomplete", relativeTo: baseURL)?.absoluteURL,
               var components = URLComponents(url: autocompleteURL, resolvingAgainstBaseURL: false) else {
@@ -422,6 +428,13 @@ class APIService {
         ]
         if let target {
             queryItems.append(URLQueryItem(name: "target", value: target))
+        }
+        if let near {
+            queryItems.append(URLQueryItem(name: "lat", value: String(format: "%.5f", near.latitude)))
+            queryItems.append(URLQueryItem(name: "lng", value: String(format: "%.5f", near.longitude)))
+        }
+        if let region, !region.isEmpty {
+            queryItems.append(URLQueryItem(name: "region", value: region))
         }
         components.queryItems = queryItems
 

@@ -658,7 +658,23 @@ async function fetchAutocompleteSuggestions(target, query) {
     autocompleteAbortControllers[target] = controller;
 
     try {
-        const response = await fetch(`${API_BASE}/api/autocomplete?q=${encodeURIComponent(query)}&limit=8&target=${encodeURIComponent(target)}&source=web`, {
+        const params = new URLSearchParams({
+            q: query,
+            limit: "8",
+            target,
+            source: "web",
+        });
+        if (typeof map !== "undefined" && map && typeof map.getCenter === "function") {
+            const center = map.getCenter();
+            if (center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
+                params.set("lat", center.lat.toFixed(5));
+                params.set("lng", center.lng.toFixed(5));
+            }
+        }
+        if (activeRegionId) {
+            params.set("region", activeRegionId);
+        }
+        const response = await fetch(`${API_BASE}/api/autocomplete?${params.toString()}`, {
             signal: controller.signal,
             headers: {
                 "X-Client-Source": "web",
@@ -2235,16 +2251,21 @@ function isWithinBoulder(lat, lon) {
 }
 
 function populateRegionSelector() {
-    const select = document.getElementById("region-select");
-    if (!select) return;
-    select.innerHTML = "";
-    for (const [rId, config] of Object.entries(regionsConfig)) {
-        const opt = document.createElement("option");
-        opt.value = rId;
-        opt.textContent = config.name;
-        select.appendChild(opt);
-    }
-    select.onchange = (e) => switchRegion(e.target.value, { manual: true });
+    const selects = [
+        document.getElementById("region-select"),
+        document.getElementById("header-region-select"),
+    ].filter(Boolean);
+    if (!selects.length) return;
+    selects.forEach((select) => {
+        select.innerHTML = "";
+        for (const [rId, config] of Object.entries(regionsConfig)) {
+            const opt = document.createElement("option");
+            opt.value = rId;
+            opt.textContent = config.name;
+            select.appendChild(opt);
+        }
+        select.onchange = (e) => switchRegion(e.target.value, { manual: true });
+    });
 }
 
 function selectInitialRegionFromLocation() {
@@ -2277,10 +2298,12 @@ function switchRegion(regionId, { manual = false } = {}) {
     regionSwitchGeneration += 1;
     activeRegionId = regionId;
     
-    // Update select element value if different
-    const select = document.getElementById("region-select");
-    if (select && select.value !== regionId) {
-        select.value = regionId;
+    // Update select element values if different
+    for (const selectId of ["region-select", "header-region-select"]) {
+        const select = document.getElementById(selectId);
+        if (select && select.value !== regionId) {
+            select.value = regionId;
+        }
     }
     const activeLabel = document.getElementById("active-region-label");
     if (activeLabel) activeLabel.textContent = regionsConfig[regionId].name;
