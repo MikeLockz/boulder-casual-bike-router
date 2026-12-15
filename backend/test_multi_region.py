@@ -457,6 +457,41 @@ class MultiRegionContractTests(unittest.TestCase):
         self.assertEqual(ranked[1]["city"], "Louisville")
         self.assertEqual(ranked[1]["subtitle"], "Park · Louisville")
 
+    def test_sync_places_preserves_addr_city_through_autocomplete_boundary(self):
+        import os
+        import sys
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from tools import sync_places
+
+        # Address-only elements with addr:city but no place tag must still be excluded.
+        excluded = sync_places.element_payload({
+            "type": "node",
+            "id": 1001,
+            "lat": 39.9191,
+            "lon": -105.0692,
+            "tags": {"name": "Address Only", "addr:city": "Custom Town"},
+        })
+        self.assertIsNone(excluded)
+
+        # Ingested OSM places preserve addr:city and override coordinate inference in autocomplete.
+        payload = sync_places.element_payload({
+            "type": "node",
+            "id": 1002,
+            "lat": 39.9191,
+            "lon": -105.0692,
+            "tags": {"name": "Community Park", "leisure": "park", "addr:city": "Custom Town"},
+        })
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload["tags"].get("addr:city"), "Custom Town")
+        self.assertEqual(payload["tags"].get("leisure"), "park")
+
+        ranked = router.aggregate_place_records([{**payload, "id": "osm1002"}], "community park", 5)
+        self.assertEqual(len(ranked), 1)
+        self.assertEqual(ranked[0]["city"], "Custom Town")
+        self.assertEqual(ranked[0]["subtitle"], "Park · Custom Town")
+
     def test_corridor_bookmarks_in_config_and_persisted_region_normalization(self):
         response = self.client.get("/api/config")
         self.assertEqual(response.status_code, 200)
