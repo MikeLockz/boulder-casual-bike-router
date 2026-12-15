@@ -12,6 +12,7 @@ Supports two data acquisition paths:
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -283,6 +284,14 @@ def extract_places_from_pbf(pbf_path, bboxes):
     return places
 
 
+_OPL_ESCAPE_RE = re.compile(r"%([0-9a-fA-F]+)%")
+
+
+def decode_opl_string(value):
+    """Decode Osmium OPL `%<hex>%` unicode escapes (e.g. `%20%` -> space)."""
+    return _OPL_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), value)
+
+
 def _decode_opl_tags(tag_token):
     if not tag_token or tag_token == "T":
         return {}
@@ -291,7 +300,7 @@ def _decode_opl_tags(tag_token):
         if "=" not in pair:
             continue
         k, v = pair.split("=", 1)
-        tags[urllib.parse.unquote(k)] = urllib.parse.unquote(v)
+        tags[decode_opl_string(k)] = decode_opl_string(v)
     return tags
 
 

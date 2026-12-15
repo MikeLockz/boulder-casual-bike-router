@@ -374,6 +374,12 @@ class MultiRegionContractTests(unittest.TestCase):
         self.assertEqual(len(boulder_ranked), 2)
         self.assertIn(boulder_ranked[0]["id"], {"b1", "b2"})
 
+    def test_opl_tag_decoding_handles_osmium_hex_escapes(self):
+        import sync_osm_data
+        decoded = sync_osm_data._decode_opl_tags("Tname=Standley%20%Lake%20%Library,note=Erie%20%Community%20%Center%2c%%20%CO")
+        self.assertEqual(decoded["name"], "Standley Lake Library")
+        self.assertEqual(decoded["note"], "Erie Community Center, CO")
+
 
 if __name__ == "__main__":
     unittest.main()
