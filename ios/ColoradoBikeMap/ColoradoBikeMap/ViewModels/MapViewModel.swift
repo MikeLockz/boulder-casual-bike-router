@@ -60,6 +60,8 @@ class MapViewModel {
     var selectedStartName: String?
     var selectedDestinationName: String?
     var playgroundsList: [Playground] = []
+    private var allCachedPlaygrounds: [Playground] = []
+    private var cachedPlaygroundsByRegion: [String: [Playground]] = [:]
     var showOfficialRoutesLayer: Bool = UserDefaults.standard.bool(forKey: officialRoutesLayerPreferenceKey)
     var bikeRouteOverlays: [BikeRouteOverlayGroup] = []
     var isLoadingBikeRouteOverlays: Bool = false
@@ -160,7 +162,8 @@ class MapViewModel {
            let cached = try? JSONDecoder().decode(CachedConfig.self, from: data) {
             presets = cached.presets
             weightsMetadata = cached.weightsMetadata
-            playgroundsList = cached.playgrounds
+            allCachedPlaygrounds = cached.playgrounds
+            playgroundsList = filterPlaygrounds(cached.playgrounds, for: activeRegionId)
             var w: [String: Double] = [:]
             for wm in cached.weightsMetadata { w[wm.key] = wm.default }
             weights = w
@@ -233,15 +236,19 @@ class MapViewModel {
                 print("Successfully loaded \(self.presets.count) presets and \(self.weightsMetadata.count) sliders from backend.")
             }
             
-            // Also load playgrounds
-            let playgrounds = try await apiService.fetchPlaygrounds(region: activeRegionId)
+            // Also load playgrounds for the active region
+            let requestedRegion = await MainActor.run { self.activeRegionId }
+            let playgrounds = try await apiService.fetchPlaygrounds(region: requestedRegion)
             await MainActor.run {
-                self.playgroundsList = playgrounds
+                self.storeFetchedPlaygrounds(playgrounds, for: requestedRegion)
+                if self.activeRegionId == requestedRegion {
+                    self.playgroundsList = self.cachedPlaygrounds(for: requestedRegion)
+                }
                 // Cache for instant preset display on next launch
                 if let data = try? JSONEncoder().encode(CachedConfig(
                     presets: self.presets,
                     weightsMetadata: self.weightsMetadata,
-                    playgrounds: playgrounds
+                    playgrounds: self.allCachedPlaygrounds.isEmpty ? playgrounds : self.allCachedPlaygrounds
                 )) {
                     UserDefaults.standard.set(data, forKey: "cached_config_v1")
                 }
@@ -284,12 +291,9 @@ class MapViewModel {
             routingError = nil
         }
         applyActiveRegionResources()
-        let shouldReloadPlaygrounds = !unifiedRoutingEnabled || playgroundsList.isEmpty
         let shouldReloadBikeRoutes = showOfficialRoutesLayer && (!unifiedRoutingEnabled || bikeRouteOverlays.isEmpty)
         Task {
-            if shouldReloadPlaygrounds {
-                await reloadRegionResources()
-            }
+            await reloadRegionResources()
             if shouldReloadBikeRoutes {
                 await loadBikeRouteOverlays()
             }
@@ -410,7 +414,52 @@ class MapViewModel {
         }
         if !unifiedRoutingEnabled, routingRegions.first(where: { $0.id == activeRegionId })?.capabilities.playgrounds == false {
             playgroundsList = []
+        } else {
+            playgroundsList = cachedPlaygrounds(for: activeRegionId)
         }
+    }
+
+    func filterPlaygrounds(_ playgrounds: [Playground], for regionId: String) -> [Playground] {
+        guard routingRegions.contains(where: { $0.id == regionId }) else { return playgrounds }
+        return playgrounds.filter { pg in
+            if let pgRegion = pg.region, !pgRegion.isEmpty {
+                return pgRegion == regionId
+            }
+            return mostSpecificRegionId(for: pg.coordinate) == regionId
+        }
+    }
+
+    private func mostSpecificRegionId(for coordinate: CLLocationCoordinate2D) -> String? {
+        routingRegions
+            .filter { $0.contains(coordinate) && $0.bbox.count == 4 }
+            .min { lhs, rhs in
+                let lhsArea = abs(lhs.bbox[2] - lhs.bbox[0]) * abs(lhs.bbox[3] - lhs.bbox[1])
+                let rhsArea = abs(rhs.bbox[2] - rhs.bbox[0]) * abs(rhs.bbox[3] - rhs.bbox[1])
+                return lhsArea < rhsArea
+            }?
+            .id
+    }
+
+    private func storeFetchedPlaygrounds(_ playgrounds: [Playground], for regionId: String) {
+        let filtered = filterPlaygrounds(playgrounds, for: regionId)
+        cachedPlaygroundsByRegion[regionId] = filtered
+        if playgrounds.contains(where: { $0.region == nil }) && playgrounds.count > filtered.count {
+            // Legacy backend returned unfiltered unified playgrounds; keep full list for instant offline fallback filtering
+            allCachedPlaygrounds = playgrounds
+        } else {
+            var mergedById = Dictionary(uniqueKeysWithValues: allCachedPlaygrounds.map { ($0.id, $0) })
+            for pg in filtered {
+                mergedById[pg.id] = pg
+            }
+            allCachedPlaygrounds = mergedById.values.sorted { $0.name < $1.name }
+        }
+    }
+
+    private func cachedPlaygrounds(for regionId: String) -> [Playground] {
+        if let regionCached = cachedPlaygroundsByRegion[regionId] {
+            return regionCached
+        }
+        return filterPlaygrounds(allCachedPlaygrounds, for: regionId)
     }
 
     private func reloadRegionResources() async {
@@ -419,13 +468,14 @@ class MapViewModel {
         do {
             let playgrounds = try await apiService.fetchPlaygrounds(region: requestedRegion)
             await MainActor.run {
+                self.storeFetchedPlaygrounds(playgrounds, for: requestedRegion)
                 guard self.activeRegionId == requestedRegion else { return }
-                self.playgroundsList = playgrounds
+                self.playgroundsList = self.cachedPlaygrounds(for: requestedRegion)
             }
         } catch {
             await MainActor.run {
                 guard self.activeRegionId == requestedRegion else { return }
-                self.playgroundsList = []
+                self.playgroundsList = self.cachedPlaygrounds(for: requestedRegion)
             }
         }
     }

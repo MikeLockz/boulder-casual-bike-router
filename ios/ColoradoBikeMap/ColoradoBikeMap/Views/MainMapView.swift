@@ -607,6 +607,8 @@ struct MainMapView: View {
                 Text("Route Planner")
                     .font(.headline)
                     .foregroundColor(.mintGlow)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
                 if viewModel.routingRegions.count > 1 {
                     Menu {
@@ -628,6 +630,7 @@ struct MainMapView: View {
                             Text(viewModel.routingRegions.first(where: { $0.id == viewModel.activeRegionId })?.name ?? "Area")
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 9, weight: .semibold))
                         }
@@ -803,6 +806,7 @@ struct MainMapView: View {
                         Image(systemName: "figure.play")
                             .foregroundColor(showPlaygroundList ? .mintGlow : .primaryMint)
                     }
+                    .accessibilityLabel("Choose playground destination")
 
                     Button(action: {
                         focusedField = nil
@@ -914,10 +918,11 @@ struct MainMapView: View {
 
     @ViewBuilder
     private var playgroundSelectionList: some View {
+        let activeRegionName = viewModel.routingRegions.first(where: { $0.id == viewModel.activeRegionId })?.name
         ScrollView {
             VStack(spacing: 0) {
                 if viewModel.playgroundsList.isEmpty {
-                    Text("No playgrounds available")
+                    Text(activeRegionName.map { "No playgrounds available in \($0)" } ?? "No playgrounds available")
                         .font(.system(size: 13))
                         .foregroundColor(.onSurfaceVariant)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -940,7 +945,7 @@ struct MainMapView: View {
                                         .foregroundColor(.onSurface)
                                         .lineLimit(1)
 
-                                    Text("Playground")
+                                    Text(pg.city.map { "Playground · \($0)" } ?? "Playground")
                                         .font(.system(size: 11))
                                         .foregroundColor(.onSurfaceVariant)
                                         .lineLimit(1)

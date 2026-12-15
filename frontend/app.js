@@ -44,6 +44,7 @@ let autocompleteTimers = {};
 let autocompleteAbortControllers = {};
 let activePlanMapSource = "planner";
 let playgroundPlaces = [];
+let playgroundPlacesRegion = null;
 let playgroundLoadPromise = null;
 let currentRouteTitle = "Custom Route";
 const ANALYTICS_SESSION_KEY = "colorado_bike_map_analytics_session_id";
@@ -2406,15 +2407,18 @@ function switchRegion(regionId, { manual = false } = {}) {
             showOfficialRoutes();
         }
         
-        // Reset playgrounds and crossings
-        playgroundPlaces = [];
-        playgroundLoadPromise = null;
+        // Reset crossings
         loadCrossings(regionSwitchGeneration);
-        loadPlaygrounds(regionSwitchGeneration);
         if (unifiedRoutingEnabled) {
             unifiedResourcesLoaded = true;
         }
     }
+
+    // Always reload playgrounds scoped to the active region/town
+    playgroundPlaces = [];
+    playgroundPlacesRegion = null;
+    playgroundLoadPromise = null;
+    loadPlaygrounds(regionSwitchGeneration);
     
     // Render presets (in unified mode, all areas + cross-corridor routes are available)
     renderPresets(regionId);
@@ -2940,35 +2944,65 @@ async function loadCrossings(generation = regionSwitchGeneration) {
     }
 }
 
-// Fetch playgrounds and cache them for the destination suggestion list.
+function filterPlaygroundsForRegion(playgrounds, regionId) {
+    if (!regionId || !regionsConfig[regionId]) return playgrounds;
+    return playgrounds.filter(pg => {
+        if (pg.region) return pg.region === regionId;
+        let bestRegion = null;
+        let bestArea = Infinity;
+        for (const [rid, cfg] of Object.entries(regionsConfig)) {
+            const bbox = cfg?.bbox;
+            if (!Array.isArray(bbox) || bbox.length !== 4) continue;
+            const [south, west, north, east] = bbox;
+            if (pg.lat >= south && pg.lat <= north && pg.lng >= west && pg.lng <= east) {
+                const area = Math.abs(north - south) * Math.abs(east - west);
+                if (area < bestArea) {
+                    bestArea = area;
+                    bestRegion = rid;
+                }
+            }
+        }
+        return bestRegion === regionId;
+    });
+}
+
+// Fetch playgrounds for the active region and cache them for the destination suggestion list.
 async function loadPlaygrounds(generation = regionSwitchGeneration) {
-    if (!unifiedRoutingEnabled && regionsConfig[activeRegionId]?.capabilities?.playgrounds === false) {
+    const regionId = activeRegionId;
+    if (!unifiedRoutingEnabled && regionsConfig[regionId]?.capabilities?.playgrounds === false) {
         playgroundPlaces = [];
+        playgroundPlacesRegion = regionId;
         playgroundLoadPromise = Promise.resolve([]);
         return playgroundLoadPromise;
     }
-    if (playgroundPlaces.length) return playgroundPlaces;
-    if (playgroundLoadPromise) return playgroundLoadPromise;
+    if (playgroundPlacesRegion === regionId && playgroundPlaces.length) return playgroundPlaces;
+    if (playgroundLoadPromise && playgroundPlacesRegion === regionId) return playgroundLoadPromise;
 
-    const regionId = unifiedRoutingEnabled ? unifiedGraphId : activeRegionId;
-    playgroundLoadPromise = fetch(`${API_BASE}/api/playgrounds?region=${regionId}`)
+    playgroundPlacesRegion = regionId;
+    playgroundLoadPromise = fetch(`${API_BASE}/api/playgrounds?region=${encodeURIComponent(regionId)}`)
         .then(response => response.json())
         .then(playgrounds => {
-            if (!unifiedRoutingEnabled && (generation !== regionSwitchGeneration || regionId !== activeRegionId)) {
+            if (generation !== regionSwitchGeneration || regionId !== activeRegionId) {
                 playgroundLoadPromise = null;
                 return [];
             }
-            playgroundPlaces = playgrounds.map((pg, index) => ({
+            const mapped = playgrounds.map((pg, index) => ({
                 id: pg.id || `playground-${index}`,
                 name: pg.name,
                 type: "playground",
+                region: pg.region || null,
+                city: pg.city || null,
                 lat: Number(pg.lat),
                 lng: Number(pg.lon ?? pg.lng)
             }));
-            console.log(`Loaded ${playgroundPlaces.length} playgrounds for destination suggestions.`);
+            playgroundPlaces = filterPlaygroundsForRegion(mapped, regionId);
+            console.log(`Loaded ${playgroundPlaces.length} playgrounds for ${regionId} destination suggestions.`);
             return playgroundPlaces;
         })
         .catch(err => {
+            if (playgroundPlacesRegion === regionId) {
+                playgroundPlacesRegion = null;
+            }
             playgroundLoadPromise = null;
             console.error("Failed to load playgrounds:", err);
             return [];

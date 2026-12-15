@@ -48,6 +48,30 @@ struct ColoradoBikeMapTests {
         #expect(WatchNavigationDistanceFormatter.shortDistance(1609.34) == "1.0 mi")
     }
 
+    @MainActor @Test func playgroundsFilterBySelectedRegionWithMetadataAndLegacyFallback() {
+        let viewModel = MapViewModel()
+        let withRegionMetadata = [
+            Playground(lat: 40.0095, lon: -105.2327, name: "Arapahoe Ridge Park", region: "boulder", city: "Boulder"),
+            Playground(lat: 39.9501, lon: -105.0362, name: "Broadlands East Park", region: "broomfield", city: "Broomfield"),
+            Playground(lat: 39.9664, lon: -105.1514, name: "Heritage Park Playground", region: "louisville_lafayette", city: "Louisville"),
+            Playground(lat: 39.9929, lon: -105.1141, name: "Waneka Lake Park (playground)", region: "louisville_lafayette", city: "Louisville"),
+        ]
+
+        let llFiltered = viewModel.filterPlaygrounds(withRegionMetadata, for: "louisville_lafayette")
+        #expect(llFiltered.map(\.name) == ["Heritage Park Playground", "Waneka Lake Park (playground)"])
+
+        let broomfieldFiltered = viewModel.filterPlaygrounds(withRegionMetadata, for: "broomfield")
+        #expect(broomfieldFiltered.map(\.name) == ["Broadlands East Park"])
+
+        // Legacy backend payloads without `region` should fall back to the most specific containing region bbox
+        let legacyPayloads = withRegionMetadata.map { Playground(lat: $0.lat, lon: $0.lon, name: $0.name) }
+        let legacyLL = viewModel.filterPlaygrounds(legacyPayloads, for: "louisville_lafayette")
+        #expect(legacyLL.map(\.name) == ["Heritage Park Playground", "Waneka Lake Park (playground)"])
+
+        let legacyBroomfield = viewModel.filterPlaygrounds(legacyPayloads, for: "broomfield")
+        #expect(legacyBroomfield.map(\.name) == ["Broadlands East Park"])
+    }
+
     @MainActor @Test func navigationManagerProgressesManeuversSequentially() throws {
         let manager = NavigationManager()
         

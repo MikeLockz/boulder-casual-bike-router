@@ -1,0 +1,1010 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<title>Colorado Bike Map — Golden Routes Visual Review</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0f17;
+    --card: #131926;
+    --card-elevated: #1a2233;
+    --fg: #eef2f7;
+    --muted: #94a3b8;
+    --border: rgba(148, 163, 184, 0.2);
+    --secondary: rgba(148, 163, 184, 0.12);
+    --success: #22c55e;
+    --destructive: #ef4444;
+    --warning: #f59e0b;
+    --info: #38bdf8;
+    --radius: 12px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    min-height: 100%;
+  }
+  .page {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .toolbar {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .toolbar-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .title-block {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .title {
+    font-size: 17px;
+    font-weight: 700;
+    margin: 0;
+  }
+  .meta {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--fg);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.15s, border-color 0.15s, background 0.15s;
+  }
+  .btn:hover:not(:disabled) { opacity: 0.88; }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn.active {
+    border-color: var(--info);
+    box-shadow: 0 0 0 1px var(--info) inset;
+  }
+  .btn-primary {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #7dd3fc;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    font-family: var(--font-mono);
+  }
+  .badge-pass {
+    background: rgba(34, 197, 94, 0.16);
+    color: var(--success);
+    border: 1px solid rgba(34, 197, 94, 0.35);
+  }
+  .badge-fail {
+    background: rgba(239, 68, 68, 0.16);
+    color: var(--destructive);
+    border: 1px solid rgba(239, 68, 68, 0.4);
+  }
+  .badge-info {
+    background: rgba(56, 189, 248, 0.14);
+    color: var(--info);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+  .badge-loading {
+    background: rgba(245, 158, 11, 0.16);
+    color: var(--warning);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .legend-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .swatch {
+    width: 12px;
+    height: 4px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    display: none;
+  }
+  .panel.open { display: block; }
+  .weights-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px 16px;
+    margin-bottom: 12px;
+  }
+  .weight-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .weight-row-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+  }
+  .weight-row-top code {
+    font-family: var(--font-mono);
+    color: var(--info);
+    font-weight: 700;
+  }
+  .weight-row input[type="range"] {
+    width: 100%;
+    accent-color: #38bdf8;
+  }
+  .weights-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .overview-map {
+    width: 100%;
+    height: 420px;
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .status-banner {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13.5px;
+  }
+  .status-banner.error {
+    border-color: rgba(239, 68, 68, 0.5);
+    color: #fca5a5;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 14px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .card.failed {
+    border-color: rgba(239, 68, 68, 0.7);
+  }
+  .card-head {
+    padding: 12px 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .card-title-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card-name {
+    font-size: 13.5px;
+    font-weight: 700;
+    line-height: 1.3;
+    margin: 0;
+  }
+  .card-idx {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    margin-right: 4px;
+  }
+  .metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    font-size: 12px;
+    font-family: var(--font-mono);
+    color: var(--muted);
+  }
+  .metrics strong {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .map-wrap {
+    position: relative;
+    width: 100%;
+    height: 250px;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+  .route-map {
+    width: 100%;
+    height: 100%;
+  }
+  .map-actions {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 600;
+    display: flex;
+    gap: 5px;
+  }
+  .map-btn {
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(15, 23, 42, 0.84);
+    color: #f8fafc;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    backdrop-filter: blur(4px);
+  }
+  .map-btn:hover { background: rgba(30, 41, 59, 0.96); }
+  .card-foot {
+    padding: 9px 14px 11px;
+    font-size: 11.5px;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .errs {
+    color: var(--destructive);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .pin {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid #fff;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+    font-family: var(--font-mono);
+  }
+  .pin-s { background: #16a34a; }
+  .pin-e { background: #dc2626; }
+  .pin-w { background: #7c3aed; width: 16px; height: 16px; font-size: 9px; }
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.8);
+    z-index: 2000;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    width: min(1120px, 100%);
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .modal-head {
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .modal-map {
+    width: 100%;
+    height: min(640px, 75vh);
+  }
+  .leaflet-control-attribution {
+    font-size: 9px !important;
+    opacity: 0.7;
+  }
+  @media (max-width: 520px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="toolbar">
+    <div class="toolbar-top">
+      <div class="title-block">
+        <h1 class="title">Golden Routes Visual Review</h1>
+        <span class="badge badge-loading" id="status-badge">LOADING</span>
+        <span class="meta" id="run-meta">Fetching live routes…</span>
+      </div>
+      <div class="controls">
+        <button class="btn active" data-filter="all" id="filter-all">All</button>
+        <button class="btn" data-filter="failed" id="filter-failed">Failed (0)</button>
+        <button class="btn" data-filter="broomfield">Broomfield</button>
+        <button class="btn" data-filter="boulder">Boulder / Corridor</button>
+        <button class="btn" data-filter="layer" id="filter-layer">Bike Layer (0)</button>
+        <button class="btn" id="btn-overview">Overview Map</button>
+        <button class="btn" id="btn-weights">Test Weights</button>
+        <button class="btn" id="btn-basemap">Light Map</button>
+        <button class="btn btn-primary" id="btn-rerun">Re-run</button>
+      </div>
+    </div>
+    <div class="legend" id="legend"></div>
+  </div>
+
+  <div class="panel" id="weights-panel">
+    <div class="weights-grid" id="weights-grid"></div>
+    <div class="weights-actions">
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="override-scenario-weights" />
+        Also override scenario-specific test weights
+      </label>
+      <div style="display:flex;gap:8px">
+        <button class="btn" id="btn-weights-reset">Reset to Defaults</button>
+        <button class="btn btn-primary" id="btn-weights-apply">Apply &amp; Re-run All</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" id="overview-panel">
+    <div class="overview-map" id="overview-map"></div>
+  </div>
+
+  <div class="status-banner" id="status-banner">Evaluating all golden routes against the live routing engine…</div>
+  <div class="grid" id="cards-grid"></div>
+</div>
+
+<div class="modal-backdrop" id="modal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <strong id="modal-title"></strong>
+      <button class="btn" id="modal-close">Close</button>
+    </div>
+    <div class="modal-map" id="modal-map"></div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+const CARTO_DARK_TILES = "https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png";
+const CARTO_LIGHT_TILES = "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
+const LEGEND_ITEMS = [
+  ["separated_path", "Separated Path"],
+  ["residential", "Residential"],
+  ["sharrow_minor", "Sharrow / Minor"],
+  ["sidewalk", "Sidewalk"],
+  ["busy_with_lane", "Busy w/ Lane"],
+  ["busy_with_sharrow", "Busy Sharrow"],
+  ["busy_undesignated", "Busy Arterial"],
+  ["crossing_safe", "Safe Crossing"],
+  ["crossing_unsafe", "Unsafe Crossing"],
+];
+const LAYER_LEGEND_ITEMS = [
+  ["paths", "Layer: Paths"],
+  ["protected", "Layer: Protected"],
+  ["lanes", "Layer: Bike Lanes"],
+  ["designated", "Layer: Designated"],
+];
+
+let latestData = null;
+let activeFilter = "all";
+let tileStyle = "dark";
+let mapInstances = [];
+let overviewMap = null;
+let overviewTileLayer = null;
+let overviewContentLayer = null;
+let modalMap = null;
+let modalTileLayer = null;
+let modalContentLayer = null;
+let weightsInitialized = false;
+let currentWeightOverrides = null;
+
+function tileUrl() {
+  return tileStyle === "dark" ? CARTO_DARK_TILES : CARTO_LIGHT_TILES;
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function makePin(cls, text) {
+  return L.divIcon({
+    className: "",
+    html: `<div class="pin ${cls}">${text}</div>`,
+    iconSize: [18, 18],
+    iconAnchor: [9, 9],
+  });
+}
+
+function renderLegend(colors, layerColors) {
+  const el = document.getElementById("legend");
+  const chips = LEGEND_ITEMS.map(([k, label]) =>
+    `<span class="legend-chip"><span class="swatch" style="background:${colors[k] || "#60a5fa"}"></span>${label}</span>`
+  ).join("");
+  const layerChips = layerColors
+    ? LAYER_LEGEND_ITEMS.map(([k, label]) =>
+        `<span class="legend-chip"><span class="swatch" style="background:${layerColors[k] || "#94a3b8"}"></span>${label}</span>`
+      ).join("")
+    : "";
+  el.innerHTML = chips + layerChips +
+    `<span class="legend-chip"><span class="pin pin-s" style="width:13px;height:13px;font-size:8px">S</span>Start</span>` +
+    `<span class="legend-chip"><span class="pin pin-e" style="width:13px;height:13px;font-size:8px">E</span>End</span>`;
+}
+
+function renderLayerInspectionIntoLayer(inspection, layerGroup, canvasRenderer, layerColors) {
+  if (inspection.bbox && inspection.bbox.length === 4) {
+    const [south, west, north, east] = inspection.bbox;
+    L.rectangle([[south, west], [north, east]], {
+      color: "#94a3b8",
+      weight: 1,
+      opacity: 0.45,
+      dashArray: "4 4",
+      fill: false,
+      interactive: false,
+      renderer: canvasRenderer,
+    }).addTo(layerGroup);
+  }
+  const palette = layerColors || {
+    paths: "#38bdf8",
+    protected: "#6366f1",
+    lanes: "#60a5fa",
+    designated: "#c084fc",
+    other: "#94a3b8",
+  };
+  (inspection.polylines || []).forEach(pl => {
+    if (!pl.c || pl.c.length < 2) return;
+    const cat = pl.cat || "other";
+    const color = palette[cat] || "#94a3b8";
+    const weight = cat === "paths" ? 3.5 : (cat === "protected" ? 3.0 : 2.6);
+    L.polyline(pl.c, {
+      color,
+      weight,
+      opacity: 0.72,
+      lineCap: "round",
+      lineJoin: "round",
+      renderer: canvasRenderer,
+    })
+      .bindTooltip(`<strong>${escapeHtml(cat)}</strong> · ${pl.verts ?? pl.c.length} pts in box`, { sticky: true })
+      .addTo(layerGroup);
+  });
+}
+
+function renderRouteIntoLayer(route, layerGroup, canvasRenderer, infraColors) {
+  const boundsPts = [];
+  if (route.start) boundsPts.push(route.start);
+  if (route.end) boundsPts.push(route.end);
+
+  (route.segments || []).forEach(seg => {
+    if (!seg.c || seg.c.length < 2) return;
+    const color = infraColors[seg.t] || "#60a5fa";
+    const isCrossing = seg.t === "crossing_safe" || seg.t === "crossing_unsafe";
+    const poly = L.polyline(seg.c, {
+      color,
+      weight: isCrossing ? 6 : 4,
+      opacity: 0.95,
+      renderer: canvasRenderer,
+    });
+    poly.bindTooltip(
+      `<strong>${escapeHtml(seg.n)}</strong><br/>${escapeHtml(seg.t)} · ${Math.round(seg.l)}m`,
+      { sticky: true }
+    );
+    poly.addTo(layerGroup);
+    seg.c.forEach(p => boundsPts.push(p));
+  });
+
+  (route.crossings || []).forEach(c => {
+    if (c.type === "crossing_unsafe") {
+      L.circleMarker([c.lat, c.lon], {
+        radius: 5,
+        color: "#fff",
+        weight: 1.5,
+        fillColor: "#ff9100",
+        fillOpacity: 1,
+        renderer: canvasRenderer,
+      }).bindTooltip(`Unsafe crossing: ${escapeHtml(c.name)}`).addTo(layerGroup);
+    }
+  });
+
+  if (route.start) {
+    L.marker(route.start, { icon: makePin("pin-s", "S") }).bindTooltip("Start").addTo(layerGroup);
+  }
+  (route.waypoints || []).forEach((wp, i) => {
+    L.marker(wp, { icon: makePin("pin-w", String(i + 1)) }).bindTooltip(`Waypoint ${i + 1}`).addTo(layerGroup);
+  });
+  if (route.end) {
+    L.marker(route.end, { icon: makePin("pin-e", "E") }).bindTooltip("Destination").addTo(layerGroup);
+  }
+
+  return boundsPts;
+}
+
+function clearMaps() {
+  mapInstances.forEach(inst => {
+    try { inst.map.remove(); } catch (_) {}
+  });
+  mapInstances = [];
+}
+
+function applyFilter() {
+  document.querySelectorAll("#cards-grid .card").forEach((card, idx) => {
+    let show = true;
+    if (activeFilter === "failed") show = card.dataset.status === "fail";
+    else if (activeFilter === "broomfield") show = card.dataset.group === "broomfield";
+    else if (activeFilter === "boulder") show = card.dataset.group === "boulder";
+    else if (activeFilter === "layer") show = card.dataset.kind === "layer";
+    card.style.display = show ? "" : "none";
+    if (show && mapInstances[idx]) {
+      setTimeout(() => mapInstances[idx].map.invalidateSize(), 20);
+    }
+  });
+}
+
+function initWeightSliders(data) {
+  if (weightsInitialized) return;
+  weightsInitialized = true;
+  const grid = document.getElementById("weights-grid");
+  const metaList = data.weights_metadata || [];
+  const defaults = data.weights_defaults || {};
+  grid.innerHTML = "";
+  metaList.forEach(w => {
+    const val = defaults[w.key] !== undefined ? defaults[w.key] : w.default;
+    const row = document.createElement("div");
+    row.className = "weight-row";
+    row.innerHTML = `
+      <div class="weight-row-top">
+        <span>${escapeHtml(w.name)}</span>
+        <code id="wval-${escapeHtml(w.key)}">${Number(val).toFixed(2)}</code>
+      </div>
+      <input type="range" data-weight-key="${escapeHtml(w.key)}" min="${w.min}" max="${w.max}" step="${w.step}" value="${val}" />
+    `;
+    const input = row.querySelector("input");
+    const label = row.querySelector("code");
+    input.addEventListener("input", () => {
+      label.textContent = Number(input.value).toFixed(2);
+    });
+    grid.appendChild(row);
+  });
+}
+
+function readSliderWeights() {
+  const weights = {};
+  document.querySelectorAll("#weights-grid input[data-weight-key]").forEach(input => {
+    weights[input.getAttribute("data-weight-key")] = Number(input.value);
+  });
+  return weights;
+}
+
+function renderOverview(data) {
+  const panel = document.getElementById("overview-panel");
+  if (!panel.classList.contains("open") || !data) return;
+  if (!overviewMap) {
+    overviewMap = L.map("overview-map", { preferCanvas: true });
+    overviewTileLayer = L.tileLayer(tileUrl(), { maxZoom: 19 }).addTo(overviewMap);
+    overviewContentLayer = L.layerGroup().addTo(overviewMap);
+  }
+  overviewContentLayer.clearLayers();
+  const allPts = [];
+  const renderer = L.canvas({ padding: 0.5 });
+  (data.routes || []).forEach((route, i) => {
+    const color = route.status === "FAIL" ? "#ef4444" : `hsl(${(i * 29) % 360}, 80%, 60%)`;
+    const pts = [];
+    (route.segments || []).forEach(seg => (seg.c || []).forEach(p => pts.push(p)));
+    if (pts.length >= 2) {
+      L.polyline(pts, { color, weight: 3.5, opacity: 0.85, renderer })
+        .bindTooltip(`#${i + 1} ${escapeHtml(route.name)} (${route.miles.toFixed(2)} mi · ${route.status})`, { sticky: true })
+        .addTo(overviewContentLayer);
+      pts.forEach(p => allPts.push(p));
+    }
+  });
+  setTimeout(() => {
+    overviewMap.invalidateSize();
+    if (allPts.length >= 2) overviewMap.fitBounds(L.latLngBounds(allPts), { padding: [24, 24] });
+  }, 20);
+}
+
+function renderDashboard(data) {
+  latestData = data;
+  clearMaps();
+  renderLegend(data.infra_colors || {}, data.official_layer_colors || null);
+  initWeightSliders(data);
+
+  const summary = data.summary || { total: 0, passed: 0, failed: 0 };
+  const layerSummary = data.layer_summary || { total: 0, passed: 0, failed: 0 };
+  const totalAll = summary.total + layerSummary.total;
+  const passedAll = summary.passed + layerSummary.passed;
+  const failedAll = summary.failed + layerSummary.failed;
+  const badge = document.getElementById("status-badge");
+  badge.className = "badge " + (failedAll === 0 ? "badge-pass" : "badge-fail");
+  badge.textContent = failedAll === 0
+    ? `${passedAll}/${totalAll} PASS`
+    : `${failedAll} FAILED / ${totalAll}`;
+
+  const overrideTag = currentWeightOverrides ? " · custom weight overrides" : "";
+  document.getElementById("run-meta").textContent =
+    `${data.generated_at} · ${data.engine} engine · ${data.duration_ms}ms${overrideTag}`;
+  document.getElementById("filter-all").textContent = `All (${totalAll})`;
+  document.getElementById("filter-failed").textContent = `Failed (${failedAll})`;
+  document.getElementById("filter-layer").textContent = `Bike Layer (${layerSummary.total})`;
+
+  const banner = document.getElementById("status-banner");
+  banner.style.display = "none";
+
+  const grid = document.getElementById("cards-grid");
+  grid.innerHTML = "";
+
+  (data.routes || []).forEach((route, idx) => {
+    const card = document.createElement("div");
+    card.className = "card" + (route.status === "FAIL" ? " failed" : "");
+    card.dataset.kind = "route";
+    card.dataset.status = route.status.toLowerCase();
+    card.dataset.group = route.group;
+
+    const weightsBadge = route.weights ? `<span class="badge badge-info">custom weights</span>` : "";
+    const statusBadge = route.status === "PASS"
+      ? `<span class="badge badge-pass">PASS</span>`
+      : `<span class="badge badge-fail">FAIL</span>`;
+    const errHtml = (route.errors || []).length
+      ? `<div class="errs">${route.errors.map(e => "• " + escapeHtml(e)).join("<br/>")}</div>`
+      : "";
+    const crossingNames = [...new Set(
+      (route.crossings || [])
+        .filter(c => c.name && c.name !== "Unnamed Path")
+        .map(c => c.name)
+    )].slice(0, 4);
+    const footMeta = crossingNames.length
+      ? `Crossings: ${escapeHtml(crossingNames.join(", "))}`
+      : `Segments: ${(route.segments || []).length} merged · ${escapeHtml(route.region || "front_range")}`;
+
+    card.innerHTML = `
+      <div class="card-head">
+        <div class="card-title-row">
+          <h2 class="card-name"><span class="card-idx">#${idx + 1}</span>${escapeHtml(route.name)}</h2>
+          <div style="display:flex;gap:5px;flex-shrink:0">${weightsBadge}${statusBadge}</div>
+        </div>
+        <div class="metrics">
+          <span><strong>${route.miles.toFixed(2)}</strong> mi</span>
+          <span>quiet <strong>${route.quiet_pct.toFixed(1)}%</strong></span>
+          <span>sep <strong>${route.sep_pct.toFixed(1)}%</strong></span>
+          <span>busy <strong>${Math.round(route.busy_road_m)}m</strong></span>
+          <span>unsafe_x <strong>${route.unsafe_crossings}</strong></span>
+        </div>
+      </div>
+      <div class="map-wrap">
+        <div class="route-map" id="map-${idx}"></div>
+        <div class="map-actions">
+          <button class="map-btn" data-reset="${idx}">Reset</button>
+          <button class="map-btn" data-expand="${idx}">Expand</button>
+        </div>
+      </div>
+      <div class="card-foot">
+        ${errHtml}
+        <div>${footMeta}</div>
+      </div>
+    `;
+    grid.appendChild(card);
+
+    const map = L.map(`map-${idx}`, {
+      zoomControl: false,
+      scrollWheelZoom: false,
+      preferCanvas: true,
+    });
+    const tileLayer = L.tileLayer(tileUrl(), { maxZoom: 19 }).addTo(map);
+    const canvasRenderer = L.canvas({ padding: 0.5 });
+    const group = L.layerGroup().addTo(map);
+    const boundsPts = renderRouteIntoLayer(route, group, canvasRenderer, data.infra_colors || {});
+    let bounds = null;
+    if (boundsPts.length >= 2) {
+      bounds = L.latLngBounds(boundsPts);
+      map.fitBounds(bounds, { padding: [22, 22] });
+    } else if (route.start) {
+      map.setView(route.start, 13);
+    }
+    mapInstances.push({ map, tileLayer, bounds, route, kind: "route" });
+  });
+
+  const routeCount = (data.routes || []).length;
+  (data.layer_inspections || []).forEach((insp, lIdx) => {
+    const mapIdx = routeCount + lIdx;
+    const card = document.createElement("div");
+    card.className = "card" + (insp.status === "FAIL" ? " failed" : "");
+    card.dataset.kind = "layer";
+    card.dataset.status = insp.status.toLowerCase();
+    card.dataset.group = insp.group || "broomfield";
+
+    const statusBadge = insp.status === "PASS"
+      ? `<span class="badge badge-pass">PASS</span>`
+      : `<span class="badge badge-fail">FAIL</span>`;
+    const errHtml = (insp.errors || []).length
+      ? `<div class="errs">${insp.errors.map(e => "• " + escapeHtml(e)).join("<br/>")}</div>`
+      : "";
+    const counts = insp.counts || {};
+
+    card.innerHTML = `
+      <div class="card-head">
+        <div class="card-title-row">
+          <h2 class="card-name"><span class="card-idx">L${lIdx + 1}</span>${escapeHtml(insp.name)}</h2>
+          <div style="display:flex;gap:5px;flex-shrink:0"><span class="badge badge-info">BIKE LAYER</span>${statusBadge}</div>
+        </div>
+        <div class="metrics">
+          <span>paths <strong>${counts.paths || 0}</strong></span>
+          <span>lanes <strong>${counts.lanes || 0}</strong></span>
+          <span>total <strong>${insp.total_polylines || 0}</strong> lines</span>
+          <span>verts <strong>${insp.vertices_in_bbox || 0}</strong></span>
+        </div>
+      </div>
+      <div class="map-wrap">
+        <div class="route-map" id="map-${mapIdx}"></div>
+        <div class="map-actions">
+          <button class="map-btn" data-reset="${mapIdx}">Reset</button>
+          <button class="map-btn" data-expand-layer="${lIdx}">Expand</button>
+        </div>
+      </div>
+      <div class="card-foot">
+        ${errHtml}
+        <div>${escapeHtml(insp.description || "Official bike routes layer viewport inspection")}</div>
+      </div>
+    `;
+    grid.appendChild(card);
+
+    const map = L.map(`map-${mapIdx}`, {
+      zoomControl: false,
+      scrollWheelZoom: false,
+      preferCanvas: true,
+    });
+    const tileLayer = L.tileLayer(tileUrl(), { maxZoom: 19 }).addTo(map);
+    const canvasRenderer = L.canvas({ padding: 0.5 });
+    const group = L.layerGroup().addTo(map);
+    renderLayerInspectionIntoLayer(insp, group, canvasRenderer, data.official_layer_colors);
+    map.setView(insp.center, insp.zoom || 17);
+    mapInstances.push({
+      map,
+      tileLayer,
+      center: insp.center,
+      zoom: insp.zoom || 17,
+      inspection: insp,
+      kind: "layer",
+    });
+  });
+
+  applyFilter();
+  renderOverview(data);
+}
+
+function openLayerModal(inspection) {
+  if (!latestData) return;
+  const modal = document.getElementById("modal");
+  document.getElementById("modal-title").textContent =
+    `${inspection.name} (${inspection.total_polylines} lines · ${inspection.status})`;
+  modal.classList.add("open");
+  if (!modalMap) {
+    modalMap = L.map("modal-map", { preferCanvas: true });
+    modalTileLayer = L.tileLayer(tileUrl(), { maxZoom: 19 }).addTo(modalMap);
+    modalContentLayer = L.layerGroup().addTo(modalMap);
+  }
+  modalContentLayer.clearLayers();
+  renderLayerInspectionIntoLayer(
+    inspection,
+    modalContentLayer,
+    L.canvas({ padding: 0.5 }),
+    latestData.official_layer_colors
+  );
+  setTimeout(() => {
+    modalMap.invalidateSize();
+    modalMap.setView(inspection.center, Math.min(18, (inspection.zoom || 17) + 1));
+  }, 30);
+}
+
+function openModal(route) {
+  if (!latestData) return;
+  const modal = document.getElementById("modal");
+  document.getElementById("modal-title").textContent =
+    `${route.name} (${route.miles.toFixed(2)} mi · ${route.status})`;
+  modal.classList.add("open");
+  if (!modalMap) {
+    modalMap = L.map("modal-map", { preferCanvas: true });
+    modalTileLayer = L.tileLayer(tileUrl(), { maxZoom: 19 }).addTo(modalMap);
+    modalContentLayer = L.layerGroup().addTo(modalMap);
+  }
+  modalContentLayer.clearLayers();
+  const pts = renderRouteIntoLayer(route, modalContentLayer, L.canvas({ padding: 0.5 }), latestData.infra_colors || {});
+  setTimeout(() => {
+    modalMap.invalidateSize();
+    if (pts.length >= 2) modalMap.fitBounds(L.latLngBounds(pts), { padding: [36, 36] });
+  }, 30);
+}
+
+async function fetchGoldenRoutes(weightsOverride = null) {
+  const rerunBtn = document.getElementById("btn-rerun");
+  const applyBtn = document.getElementById("btn-weights-apply");
+  const badge = document.getElementById("status-badge");
+  const banner = document.getElementById("status-banner");
+  rerunBtn.disabled = true;
+  applyBtn.disabled = true;
+  badge.className = "badge badge-loading";
+  badge.textContent = "RUNNING";
+  currentWeightOverrides = weightsOverride;
+
+  try {
+    const opts = weightsOverride
+      ? {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            weights: weightsOverride,
+            override_scenario_weights: document.getElementById("override-scenario-weights").checked,
+          }),
+        }
+      : { method: "GET" };
+    const resp = await fetch("/api/golden-routes", opts);
+    const data = await resp.json();
+    if (!resp.ok) {
+      const msg = data?.error?.message || `HTTP ${resp.status}`;
+      throw new Error(msg);
+    }
+    renderDashboard(data);
+  } catch (err) {
+    badge.className = "badge badge-fail";
+    badge.textContent = "ERROR";
+    banner.style.display = "block";
+    banner.className = "status-banner error";
+    banner.textContent = `Could not load golden routes: ${err.message}`;
+  } finally {
+    rerunBtn.disabled = false;
+    applyBtn.disabled = false;
+  }
+}
+
+document.getElementById("cards-grid").addEventListener("click", e => {
+  const resetIdx = e.target.getAttribute("data-reset");
+  if (resetIdx !== null) {
+    const inst = mapInstances[Number(resetIdx)];
+    if (inst) {
+      if (inst.bounds) inst.map.fitBounds(inst.bounds, { padding: [22, 22] });
+      else if (inst.center) inst.map.setView(inst.center, inst.zoom || 17);
+    }
+    return;
+  }
+  const expandIdx = e.target.getAttribute("data-expand");
+  if (expandIdx !== null && latestData) {
+    openModal(latestData.routes[Number(expandIdx)]);
+    return;
+  }
+  const expandLayerIdx = e.target.getAttribute("data-expand-layer");
+  if (expandLayerIdx !== null && latestData && latestData.layer_inspections) {
+    openLayerModal(latestData.layer_inspections[Number(expandLayerIdx)]);
+  }
+});
+
+document.getElementById("modal-close").addEventListener("click", () => {
+  document.getElementById("modal").classList.remove("open");
+});
+document.getElementById("modal").addEventListener("click", e => {
+  if (e.target.id === "modal") document.getElementById("modal").classList.remove("open");
+});
+
+document.querySelectorAll("[data-filter]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-filter]").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    activeFilter = btn.getAttribute("data-filter");
+    applyFilter();
+  });
+});
+
+document.getElementById("btn-overview").addEventListener("click", function() {
+  const panel = document.getElementById("overview-panel");
+  const open = !panel.classList.contains("open");
+  panel.classList.toggle("open", open);
+  this.classList.toggle("active", open);
+  if (open && latestData) renderOverview(latestData);
+});
+
+document.getElementById("btn-weights").addEventListener("click", function() {
+  const panel = document.getElementById("weights-panel");
+  const open = !panel.classList.contains("open");
+  panel.classList.toggle("open", open);
+  this.classList.toggle("active", open);
+});
+
+document.getElementById("btn-weights-apply").addEventListener("click", () => {
+  fetchGoldenRoutes(readSliderWeights());
+});
+
+document.getElementById("btn-weights-reset").addEventListener("click", () => {
+  if (latestData && latestData.weights_defaults) {
+    document.querySelectorAll("#weights-grid input[data-weight-key]").forEach(input => {
+      const k = input.getAttribute("data-weight-key");
+      const v = latestData.weights_defaults[k];
+      if (v !== undefined) {
+        input.value = v;
+        const lbl = document.getElementById(`wval-${k}`);
+        if (lbl) lbl.textContent = Number(v).toFixed(2);
+      }
+    });
+  }
+  document.getElementById("override-scenario-weights").checked = false;
+  fetchGoldenRoutes(null);
+});
+
+document.getElementById("btn-basemap").addEventListener("click", function() {
+  tileStyle = tileStyle === "dark" ? "light" : "dark";
+  this.textContent = tileStyle === "dark" ? "Light Map" : "Dark Map";
+  const url = tileUrl();
+  mapInstances.forEach(inst => inst.tileLayer.setUrl(url));
+  if (overviewTileLayer) overviewTileLayer.setUrl(url);
+  if (modalTileLayer) modalTileLayer.setUrl(url);
+});
+
+document.getElementById("btn-rerun").addEventListener("click", () => {
+  fetchGoldenRoutes(currentWeightOverrides);
+});
+
+fetchGoldenRoutes(null);
+</script>
+</body>
+</html>

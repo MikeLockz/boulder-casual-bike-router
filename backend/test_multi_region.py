@@ -658,6 +658,227 @@ class MultiRegionContractTests(unittest.TestCase):
             self.assertIn("Sheridan Boulevard Crossing", seg_names)
             self.assertNotIn("Big Dry Creek Trail", seg_names)
 
+    def test_golden_routes_html_export_compresses_segments_and_escapes_script_tags(self):
+        from tools import test_corridor_routes
+
+        raw_segments = [
+            {
+                "name": "East 13th </script> Ave",
+                "type": "residential",
+                "length": 100.4,
+                "coords": [[39.9361012, -105.0550012], [39.9361512, -105.0540012]],
+            },
+            {
+                "name": "East 13th </script> Ave",
+                "type": "residential",
+                "length": 50.2,
+                "coords": [[39.9361512, -105.0540012], [39.9362012, -105.0531012]],
+            },
+            {
+                "name": "Sheridan Boulevard Crossing",
+                "type": "crossing_safe",
+                "length": 15.0,
+                "coords": [[39.9362012, -105.0531012], [39.9362012, -105.0529012]],
+            },
+        ]
+        merged, crossings = test_corridor_routes.compress_segments_for_map(raw_segments)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(len(merged[0]["c"]), 3)
+        self.assertAlmostEqual(merged[0]["l"], 150.6, places=1)
+        self.assertEqual(len(crossings), 1)
+        self.assertEqual(crossings[0]["type"], "crossing_safe")
+
+        doc = test_corridor_routes.generate_golden_routes_html(
+            [
+                {
+                    "name": "Sample </script> Route",
+                    "group": "broomfield",
+                    "status": "PASS",
+                    "errors": [],
+                    "start": [39.9315, -105.0615],
+                    "end": [39.9546, -105.0255],
+                    "waypoints": [],
+                    "weights": None,
+                    "miles": 3.28,
+                    "sep_pct": 48.5,
+                    "quiet_pct": 99.1,
+                    "busy_road_m": 0.0,
+                    "unsafe_crossings": 0,
+                    "segments": merged,
+                    "crossings": crossings,
+                    "region": "broomfield",
+                }
+            ],
+            "http://localhost:8081/api",
+            generated_at="2026-12-15 20:00 UTC",
+        )
+        self.assertIn("Golden Routes Visual Review", doc)
+        self.assertIn("1/1 PASS", doc)
+        self.assertNotIn("Sample </script>", doc)
+        self.assertIn("Sample <\\/script>", doc)
+
+    def test_golden_routes_api_evaluates_scenarios_and_validates_weight_overrides(self):
+        bad = self.client.post("/api/golden-routes", json={"weights": {"separated_path": "bad"}})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(bad.get_json()["error"]["code"], "invalid_weights")
+
+        resp = self.client.get("/api/golden-routes")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["summary"]["total"], len(router.GOLDEN_ROUTE_SCENARIOS))
+        self.assertEqual(len(body["routes"]), len(router.GOLDEN_ROUTE_SCENARIOS))
+        self.assertEqual(body["layer_summary"]["total"], len(router.GOLDEN_LAYER_INSPECTIONS))
+        self.assertEqual(len(body["layer_inspections"]), len(router.GOLDEN_LAYER_INSPECTIONS))
+        self.assertIn("lowell_sheridan_pkwy", [item["id"] for item in body["layer_inspections"]])
+        self.assertIn("infra_colors", body)
+        self.assertIn("official_layer_colors", body)
+        self.assertIn("weights_defaults", body)
+        self.assertIn("weights_metadata", body)
+
+        router.graphs_by_region.pop(router.UNIFIED_GRAPH_ID, None)
+        missing = self.client.get("/api/golden-routes")
+        self.assertEqual(missing.status_code, 503)
+
+    def test_build_bike_routes_geojson_deduplicates_priorities_and_suppresses_city_sidewalk_leaks(self):
+        import json
+        import os
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            city_stress = os.path.join(tmpdir, "city_stress.json")
+            city_offstreet = os.path.join(tmpdir, "city_offstreet.json")
+            drcog_stress = os.path.join(tmpdir, "drcog_stress.json")
+            drcog_offstreet = os.path.join(tmpdir, "drcog_offstreet.json")
+
+            # City Bike_Lanes along y=39.97843 (north curb)
+            with open(city_stress, "w") as f:
+                json.dump({
+                    "type": "FeatureCollection",
+                    "features": [{
+                        "type": "Feature",
+                        "properties": {"FACILITYTYPE": "On-Street Bike Lane", "STREETNAME": "Sheridan Pkwy", "SOURCE_PRIORITY": 10},
+                        "geometry": {"type": "LineString", "coordinates": [[-105.0360, 39.97843], [-105.0330, 39.97843]]},
+                    }],
+                }, f)
+
+            # City Trails: duplicate On-Street Bike Lane at same road + unique On-Street Bike Lane elsewhere + Sidewalk
+            with open(city_offstreet, "w") as f:
+                json.dump({
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {"FACILITYTYPE": "On-Street Bike Lane", "NAME": "Dup Trail Lane", "SOURCE_PRIORITY": 10},
+                            "geometry": {"type": "LineString", "coordinates": [[-105.0360, 39.97844], [-105.0330, 39.97844]]},
+                        },
+                        {
+                            "type": "Feature",
+                            "properties": {"FACILITYTYPE": "On-Street Bike Lane", "NAME": "Unique City Lane", "SOURCE_PRIORITY": 10},
+                            "geometry": {"type": "LineString", "coordinates": [[-105.0360, 39.97950], [-105.0330, 39.97950]]},
+                        },
+                        {
+                            "type": "Feature",
+                            "properties": {"FACILITYTYPE": "Sidewalk", "NAME": "Detached Sidewalk", "SOURCE_PRIORITY": 10},
+                            "geometry": {"type": "LineString", "coordinates": [[-105.0360, 39.97815], [-105.0330, 39.97815]]},
+                        },
+                    ],
+                }, f)
+
+            # DRCOG stress centerline (12m south of north curb) extending further east outside city coverage
+            with open(drcog_stress, "w") as f:
+                json.dump({
+                    "type": "FeatureCollection",
+                    "features": [{
+                        "type": "Feature",
+                        "properties": {"FACILITYTYPE": "On-Street Bike Lane", "STREETNAME": "SHERIDAN BLVD", "SOURCE_PRIORITY": 30},
+                        "geometry": {"type": "LineString", "coordinates": [[-105.0360, 39.97833], [-105.0330, 39.97833], [-105.0300, 39.97833]]},
+                    }],
+                }, f)
+
+            # DRCOG offstreet: sidewalk leak (1m from city sidewalk) + distinct park trail (30m south)
+            with open(drcog_offstreet, "w") as f:
+                json.dump({
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {"FACILITYTYPE": "Multi-Use Path", "NAME": "Leaked Sidewalk", "SOURCE_PRIORITY": 30},
+                            "geometry": {"type": "LineString", "coordinates": [[-105.0360, 39.97816], [-105.0330, 39.97816]]},
+                        },
+                        {
+                            "type": "Feature",
+                            "properties": {"FACILITYTYPE": "Multi-Use Path", "NAME": "Distinct Park Path", "SOURCE_PRIORITY": 30},
+                            "geometry": {"type": "LineString", "coordinates": [[-105.0355, 39.97780], [-105.0335, 39.97780]]},
+                        },
+                    ],
+                }, f)
+
+            fake_config = {
+                "stress_cache_files": [city_stress, drcog_stress],
+                "offstreet_cache_files": [city_offstreet, drcog_offstreet],
+            }
+            with mock.patch.object(router, "get_region_config", return_value=fake_config):
+                geojson = router.build_bike_routes_geojson(router.UNIFIED_GRAPH_ID, simplify=True, store=False)
+
+            by_cat = {feat["properties"]["route_category"]: feat["geometry"]["coordinates"] for feat in geojson["features"]}
+            # Lanes: City Bike_Lanes + Unique City Lane + DRCOG eastern continuation beyond city coverage = 3 lines
+            # (Duplicate city_offstreet lane & overlapping DRCOG western portion are suppressed)
+            self.assertEqual(len(by_cat.get("lanes", [])), 3)
+            # Paths: ONLY Distinct Park Path survives; Leaked Sidewalk is suppressed by city Sidewalk mask
+            self.assertEqual(len(by_cat.get("paths", [])), 1)
+            self.assertAlmostEqual(by_cat["paths"][0][0][1], 39.9778, places=4)
+
+            # Verify golden layer inspection evaluates cleanly against this GeoJSON
+            spec = {
+                "id": "synthetic_intersection",
+                "name": "Synthetic Intersection",
+                "center": [39.97833, -105.03452],
+                "zoom": 17,
+                "bbox": [39.9775, -105.0362, 39.9798, -105.0328],
+                "min_paths_polylines": 1,
+                "max_paths_polylines": 1,
+                "min_lanes_polylines": 2,
+                "max_lanes_polylines": 3,
+            }
+            insp = router.evaluate_golden_layer_inspection(spec, geojson)
+            self.assertEqual(insp["status"], "PASS")
+            self.assertEqual(insp["counts"]["paths"], 1)
+            self.assertGreaterEqual(insp["counts"]["lanes"], 2)
+
+    def test_playgrounds_endpoint_filters_by_selected_region(self):
+        from unittest import mock
+        sample_playgrounds = [
+            {"name": "Arapahoe Ridge Park", "lat": 40.0095, "lon": -105.2327, "region": "boulder", "city": "Boulder"},
+            {"name": "Broadlands East Park", "lat": 39.9501, "lon": -105.0362, "region": "broomfield", "city": "Broomfield"},
+            {"name": "Heritage Park Playground", "lat": 39.9664, "lon": -105.1514, "region": "louisville_lafayette", "city": "Louisville"},
+            {"name": "Waneka Lake Park (playground)", "lat": 39.9929, "lon": -105.1141, "region": "louisville_lafayette", "city": "Louisville"},
+            {"name": "Purple Park", "lat": 39.9438, "lon": -105.1610, "region": "superior", "city": "Superior"},
+        ]
+
+        with mock.patch.object(router, "get_unified_playgrounds", return_value=sample_playgrounds):
+            all_resp = self.client.get("/api/playgrounds")
+            self.assertEqual(all_resp.status_code, 200)
+            self.assertEqual(len(all_resp.get_json()), 5)
+
+            ll_resp = self.client.get("/api/playgrounds?region=louisville_lafayette")
+            self.assertEqual(ll_resp.status_code, 200)
+            self.assertEqual(
+                [p["name"] for p in ll_resp.get_json()],
+                ["Heritage Park Playground", "Waneka Lake Park (playground)"],
+            )
+
+            boulder_resp = self.client.get("/api/playgrounds?region=boulder")
+            self.assertEqual(boulder_resp.status_code, 200)
+            self.assertEqual([p["name"] for p in boulder_resp.get_json()], ["Arapahoe Ridge Park"])
+
+            broomfield_resp = self.client.get("/api/playgrounds?region=broomfield")
+            self.assertEqual(broomfield_resp.status_code, 200)
+            self.assertEqual([p["name"] for p in broomfield_resp.get_json()], ["Broadlands East Park"])
+
+            invalid_resp = self.client.get("/api/playgrounds?region=not_a_region")
+            self.assertEqual(invalid_resp.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
