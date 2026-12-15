@@ -44,6 +44,16 @@ from graph_cache import (
     save_graph_bundle,
     _find_unhashed_configured_source,
 )
+from golden_routes import (
+    GOLDEN_LAYER_INSPECTIONS,
+    GOLDEN_ROUTE_SCENARIOS,
+    INFRA_COLORS as GOLDEN_INFRA_COLORS,
+    OFFICIAL_LAYER_COLORS as GOLDEN_OFFICIAL_LAYER_COLORS,
+    compress_segments_for_map,
+    evaluate_layer_inspection as evaluate_golden_layer_inspection,
+    evaluate_scenario as evaluate_golden_scenario,
+    scenario_group as golden_scenario_group,
+)
 from analytics_summary import (
     ALLOWED_SECTIONS,
     DEFAULT_LIMIT,
@@ -192,6 +202,7 @@ METRIC_ENDPOINT_MAP = {
     "graph_status": "graph_status",
     "pocketbase_status": "pocketbase_status",
     "inspect_edge": "inspect_edge",
+    "get_golden_routes": "golden_routes",
 }
 METRIC_METHODS = {"GET", "POST", "PATCH", "PUT", "DELETE"}
 METRIC_SOURCES = {"web", "ios", "backend"}
@@ -2307,14 +2318,219 @@ def grouped_bike_route_geojson(features):
     }
 
 
+BIKE_ROUTE_ONSTREET_CATEGORIES = {"lanes", "protected", "designated"}
+BIKE_ROUTE_EXCLUDED_CITY_PATH_TYPES = {"Sidewalk", "Pedestrian Path"}
+BIKE_ROUTE_DEDUPE_PATHS_RADIUS_M = 14.0
+BIKE_ROUTE_DEDUPE_ONSTREET_RADIUS_M = 25.0
+BIKE_ROUTE_DEDUPE_SIDEWALK_RADIUS_M = 6.0
+BIKE_ROUTE_DEDUPE_SAMPLE_STEP_M = 10.0
+BIKE_ROUTE_DEDUPE_MIN_SUPPRESS_M = 22.0
+BIKE_ROUTE_DEDUPE_MIN_KEEP_M = 15.0
+
+
+class _BikeRouteSpatialGrid:
+    """Lightweight uniform lat/lon grid for priority-aware polyline deduplication."""
+
+    def __init__(self, cell_deg=0.00035):
+        self.cell_deg = cell_deg
+        self.inv_cell = 1.0 / cell_deg
+        self.cells = {}
+
+    def add_line(self, line, step_m=8.0):
+        if not line or len(line) < 2:
+            return
+        cos_lat = math.cos(math.radians(float(line[0][1])))
+        scale_x = 111320.0 * cos_lat
+        inv_cell = self.inv_cell
+        cells = self.cells
+        for a, b in zip(line, line[1:]):
+            ax, ay = float(a[0]), float(a[1])
+            bx, by = float(b[0]), float(b[1])
+            dist = math.hypot((bx - ax) * scale_x, (by - ay) * 111320.0)
+            steps = max(1, int(math.ceil(dist / step_m)))
+            for k in range(steps + 1):
+                t = k / steps
+                x = ax + (bx - ax) * t
+                y = ay + (by - ay) * t
+                key = (int(math.floor(x * inv_cell)), int(math.floor(y * inv_cell)))
+                bucket = cells.get(key)
+                if bucket is None:
+                    cells[key] = [(x, y)]
+                else:
+                    bucket.append((x, y))
+
+    def has_point_within(self, lon, lat, radius_m, cos_lat):
+        if not self.cells:
+            return False
+        scale_x = 111320.0 * cos_lat
+        r_lat = radius_m / 111320.0
+        r_lon = radius_m / scale_x if scale_x > 0 else r_lat
+        inv_cell = self.inv_cell
+        cx0 = int(math.floor((lon - r_lon) * inv_cell))
+        cx1 = int(math.floor((lon + r_lon) * inv_cell))
+        cy0 = int(math.floor((lat - r_lat) * inv_cell))
+        cy1 = int(math.floor((lat + r_lat) * inv_cell))
+        r2 = radius_m * radius_m
+        cells = self.cells
+        for cx in range(cx0, cx1 + 1):
+            for cy in range(cy0, cy1 + 1):
+                pts = cells.get((cx, cy))
+                if not pts:
+                    continue
+                for px, py in pts:
+                    dx = (px - lon) * scale_x
+                    dy = (py - lat) * 111320.0
+                    if dx * dx + dy * dy <= r2:
+                        return True
+        return False
+
+
+def _clip_line_against_grid(
+    line,
+    grid,
+    radius_m,
+    sample_step_m=BIKE_ROUTE_DEDUPE_SAMPLE_STEP_M,
+    min_suppress_m=BIKE_ROUTE_DEDUPE_MIN_SUPPRESS_M,
+    min_keep_m=BIKE_ROUTE_DEDUPE_MIN_KEEP_M,
+):
+    """Clip portions of `line` covered within `radius_m` by higher-priority `grid`.
+
+    Short covered touches (< `min_suppress_m`) adjacent to uncovered stretches are preserved
+    so T-junctions and perpendicular crossings stay cleanly connected.
+    """
+    if not line or len(line) < 2 or not grid.cells:
+        return [line] if line and len(line) >= 2 else []
+
+    cos_lat = math.cos(math.radians(float(line[0][1])))
+    scale_x = 111320.0 * cos_lat
+
+    sub_pts = [[float(line[0][0]), float(line[0][1])]]
+    seg_lens = []
+    for a, b in zip(line, line[1:]):
+        ax, ay = float(a[0]), float(a[1])
+        bx, by = float(b[0]), float(b[1])
+        dist = math.hypot((bx - ax) * scale_x, (by - ay) * 111320.0)
+        n = max(1, int(math.ceil(dist / sample_step_m)))
+        step_len = dist / n
+        for k in range(1, n + 1):
+            t = k / n
+            sub_pts.append([ax + (bx - ax) * t, ay + (by - ay) * t])
+            seg_lens.append(step_len)
+
+    covered = [
+        grid.has_point_within(0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), radius_m, cos_lat)
+        for a, b in zip(sub_pts, sub_pts[1:])
+    ]
+    if all(covered):
+        return []
+    if not any(covered):
+        return [line]
+
+    keep = [not c for c in covered]
+    idx = 0
+    n_seg = len(covered)
+    while idx < n_seg:
+        if covered[idx]:
+            end_idx = idx
+            run_len = 0.0
+            while end_idx < n_seg and covered[end_idx]:
+                run_len += seg_lens[end_idx]
+                end_idx += 1
+            if run_len < min_suppress_m:
+                for k in range(idx, end_idx):
+                    keep[k] = True
+            idx = end_idx
+        else:
+            idx += 1
+
+    runs = []
+    cur = []
+    cur_len = 0.0
+    for seg_i, is_kept in enumerate(keep):
+        a, b = sub_pts[seg_i], sub_pts[seg_i + 1]
+        if is_kept:
+            if not cur:
+                cur = [a, b]
+                cur_len = seg_lens[seg_i]
+            else:
+                cur.append(b)
+                cur_len += seg_lens[seg_i]
+        else:
+            if cur:
+                if cur_len >= min_keep_m:
+                    runs.append(cur)
+                cur = []
+                cur_len = 0.0
+    if cur and cur_len >= min_keep_m:
+        runs.append(cur)
+    return runs
+
+
+def _deduplicate_bike_route_candidates(candidates, city_sidewalk_grid):
+    """Suppress lower-priority overlapping GIS segments while preserving unique coverage."""
+    onstreet_grid = _BikeRouteSpatialGrid()
+    paths_grid = _BikeRouteSpatialGrid()
+    kept = []
+
+    tiers = sorted({item["eff_priority"] for item in candidates})
+    for tier in tiers:
+        tier_items = [item for item in candidates if item["eff_priority"] == tier]
+        tier_kept_onstreet = []
+        tier_kept_paths = []
+        for item in tier_items:
+            category = item["category"]
+            line = item["line"]
+            eff_priority = item["eff_priority"]
+
+            if category == "paths":
+                surviving = (
+                    _clip_line_against_grid(line, paths_grid, BIKE_ROUTE_DEDUPE_PATHS_RADIUS_M)
+                    if paths_grid.cells
+                    else [line]
+                )
+                if eff_priority > 10 and surviving and city_sidewalk_grid.cells:
+                    filtered = []
+                    for seg in surviving:
+                        filtered.extend(
+                            _clip_line_against_grid(
+                                seg,
+                                city_sidewalk_grid,
+                                BIKE_ROUTE_DEDUPE_SIDEWALK_RADIUS_M,
+                            )
+                        )
+                    surviving = filtered
+                for seg in surviving:
+                    kept.append({**item, "line": seg})
+                    tier_kept_paths.append(seg)
+            elif category in BIKE_ROUTE_ONSTREET_CATEGORIES:
+                surviving = (
+                    _clip_line_against_grid(line, onstreet_grid, BIKE_ROUTE_DEDUPE_ONSTREET_RADIUS_M)
+                    if onstreet_grid.cells
+                    else [line]
+                )
+                for seg in surviving:
+                    kept.append({**item, "line": seg})
+                    tier_kept_onstreet.append(seg)
+            else:
+                kept.append(item)
+
+        for seg in tier_kept_onstreet:
+            onstreet_grid.add_line(seg)
+        for seg in tier_kept_paths:
+            paths_grid.add_line(seg)
+
+    return kept
+
+
 def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=True):
-    """Load and filter official bike routes data into a display FeatureCollection."""
+    """Load, priority-deduplicate, and filter official bike routes data into a display FeatureCollection."""
     layer_type = "grouped display" if simplify else "full-detail"
     print(f"Compiling {layer_type} official bike routes GeoJSON for {region_id}...")
-    
-    features = []
+
     config = get_region_config(region_id)
-    
+    candidates = []
+    city_sidewalk_grid = _BikeRouteSpatialGrid()
+
     # 1. Process bike stress data (on-street network)
     allowed_stress_types = {
         "Designated Bike Route",
@@ -2331,25 +2547,29 @@ def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=T
             with open(stress_file, "r") as f:
                 stress_data = json.load(f)
             for feat in stress_data.get("features", []):
-                props = feat.get("properties", {})
+                props = feat.get("properties") or {}
                 fac_type = props.get("FACILITYTYPE")
-                if fac_type in allowed_stress_types:
-                    geom = feat.get("geometry")
-                    if geom and geom.get("type") in ["LineString", "MultiLineString"]:
-                        if simplify:
-                            geom = simplify_bike_route_geometry(geom)
-                        features.append({
-                            "type": "Feature",
-                            "geometry": geom,
-                            "properties": {
-                                "FACILITYTYPE": fac_type,
-                                "name": props.get("STREETNAME") or props.get("NAME") or "Unnamed Street"
-                            }
+                if fac_type not in allowed_stress_types:
+                    continue
+                geom = feat.get("geometry")
+                if not geom or geom.get("type") not in ["LineString", "MultiLineString"]:
+                    continue
+                priority = int(props.get("SOURCE_PRIORITY") or 20)
+                category = bike_route_display_category(fac_type)
+                name = props.get("STREETNAME") or props.get("NAME") or "Unnamed Street"
+                for line in bike_route_geometry_paths(geom):
+                    if isinstance(line, list) and len(line) >= 2:
+                        candidates.append({
+                            "eff_priority": priority,
+                            "category": category,
+                            "facility_type": fac_type,
+                            "name": name,
+                            "line": line,
                         })
         except Exception as e:
             print(f"Error compiling stress routes for {region_id} ({os.path.basename(stress_file)}): {e}")
-            
-    # 2. Process off-street data
+
+    # 2. Process off-street data (plus city-level excluded sidewalk mask)
     allowed_offstreet_types = {
         "Multi-Use Path",
         "Bike Park Path",
@@ -2363,24 +2583,55 @@ def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=T
             with open(offstreet_file, "r") as f:
                 offstreet_data = json.load(f)
             for feat in offstreet_data.get("features", []):
-                props = feat.get("properties", {})
+                props = feat.get("properties") or {}
                 fac_type = props.get("FACILITYTYPE")
-                if fac_type in allowed_offstreet_types:
-                    geom = feat.get("geometry")
-                    if geom and geom.get("type") in ["LineString", "MultiLineString"]:
-                        if simplify:
-                            geom = simplify_bike_route_geometry(geom)
-                        features.append({
-                            "type": "Feature",
-                            "geometry": geom,
-                            "properties": {
-                                "FACILITYTYPE": fac_type,
-                                "name": props.get("NAME") or props.get("STREETNAME") or "Unnamed Path"
-                            }
+                geom = feat.get("geometry")
+                if not geom or geom.get("type") not in ["LineString", "MultiLineString"]:
+                    continue
+                priority = int(props.get("SOURCE_PRIORITY") or 20)
+                if priority <= 10 and fac_type in BIKE_ROUTE_EXCLUDED_CITY_PATH_TYPES:
+                    for line in bike_route_geometry_paths(geom):
+                        if isinstance(line, list) and len(line) >= 2:
+                            city_sidewalk_grid.add_line(line)
+                    continue
+                if fac_type not in allowed_offstreet_types:
+                    continue
+                category = bike_route_display_category(fac_type)
+                # Dedicated city on-street bike lane layers (priority 10) take precedence over
+                # on-street bike lane copies duplicated inside trails layers (sub-priority 15).
+                eff_priority = 15 if (priority <= 10 and category != "paths") else priority
+                name = props.get("NAME") or props.get("STREETNAME") or "Unnamed Path"
+                for line in bike_route_geometry_paths(geom):
+                    if isinstance(line, list) and len(line) >= 2:
+                        candidates.append({
+                            "eff_priority": eff_priority,
+                            "category": category,
+                            "facility_type": fac_type,
+                            "name": name,
+                            "line": line,
                         })
         except Exception as e:
             print(f"Error compiling off-street routes for {region_id} ({os.path.basename(offstreet_file)}): {e}")
-            
+
+    deduped = _deduplicate_bike_route_candidates(candidates, city_sidewalk_grid)
+
+    features = []
+    for item in deduped:
+        coords = simplify_bike_route_line(item["line"]) if simplify else item["line"]
+        if len(coords) < 2:
+            continue
+        features.append({
+            "type": "Feature",
+            "geometry": {
+                "type": "LineString",
+                "coordinates": coords,
+            },
+            "properties": {
+                "FACILITYTYPE": item["facility_type"],
+                "name": item["name"],
+            },
+        })
+
     if simplify:
         geojson = grouped_bike_route_geojson(features)
     else:
@@ -2391,7 +2642,7 @@ def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=T
     if store:
         for target in _status_targets(region_id):
             bike_routes_geojson_by_region[target] = geojson
-    print(f"Successfully compiled {len(geojson['features'])} {layer_type} official bike route features for {region_id}.")
+    print(f"Successfully compiled {len(geojson['features'])} {layer_type} official bike route features for {region_id} ({len(candidates)} -> {len(deduped)} lines).")
     return geojson
 
 def find_nearest_node(graph, target_coord):
@@ -2900,6 +3151,207 @@ def get_route():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+
+def _compute_route_for_graph(graph, route_points, custom_weights, region_id):
+    """Compute a route payload directly on a loaded Rust or NetworkX graph without analytics logging."""
+    if _is_rust_graph(graph):
+        rust_res = graph.route(
+            route_points,
+            {k: float(v) for k, v in custom_weights.items()},
+            MAX_ROUTE_SNAP_DISTANCE_METERS,
+        )
+        if not rust_res.get("ok"):
+            raise RuntimeError(rust_res.get("error_kind") or "no_path")
+        return {
+            "region": region_id,
+            "segments": rust_res["segments"],
+            "total_length_meters": rust_res["total_length_meters"],
+            "total_weight": rust_res["total_weight"],
+            "start_node_dist_meters": rust_res["start_node_dist_meters"],
+            "end_node_dist_meters": rust_res["end_node_dist_meters"],
+        }
+
+    edge_weight = make_edge_weight(custom_weights)
+    min_edge_multiplier = compute_min_edge_multiplier(custom_weights)
+    segments = []
+    total_length = 0.0
+    total_weight = 0.0
+    start_node_dist = None
+    end_node_dist = None
+    for p in range(len(route_points) - 1):
+        sub_start_node, sub_start_dist = find_nearest_node(graph, route_points[p])
+        sub_end_node, sub_end_dist = find_nearest_node(graph, route_points[p + 1])
+        if sub_start_node is None or sub_end_node is None:
+            raise RuntimeError(f"no_node:{p + 1}")
+        if sub_start_dist > MAX_ROUTE_SNAP_DISTANCE_METERS or sub_end_dist > MAX_ROUTE_SNAP_DISTANCE_METERS:
+            raise RuntimeError("snap_too_far")
+        if p == 0:
+            start_node_dist = sub_start_dist
+        if p == len(route_points) - 2:
+            end_node_dist = sub_end_dist
+        heuristic = make_astar_heuristic(graph, sub_end_node, min_edge_multiplier)
+        path_nodes = nx.astar_path(
+            graph,
+            source=sub_start_node,
+            target=sub_end_node,
+            heuristic=heuristic,
+            weight=edge_weight,
+        )
+        for i in range(len(path_nodes) - 1):
+            u = path_nodes[i]
+            v = path_nodes[i + 1]
+            edge_data = graph.get_edge_data(u, v)
+            length = edge_data.get("length", 0.0)
+            multiplier, calculated_edge_weight = edge_cost_components(edge_data, custom_weights)
+            total_length += length
+            total_weight += calculated_edge_weight
+            node_u_data = graph.nodes[u]
+            node_v_data = graph.nodes[v]
+            segments.append({
+                "coords": [
+                    [node_u_data["lat"], node_u_data["lon"]],
+                    [node_v_data["lat"], node_v_data["lon"]],
+                ],
+                "type": edge_data.get("type", "residential"),
+                "name": edge_data.get("name", "Unnamed Path"),
+                "length": length,
+                "multiplier": multiplier,
+                "bikestress": edge_data.get("bikestress", "None"),
+                "offstreet_type": edge_data.get("offstreet_type", "None"),
+                "bicycles_allowed": edge_data.get("bicycles_allowed", "Yes"),
+                "ebike_allowed": edge_data.get("ebike_allowed", "Yes"),
+            })
+    return {
+        "region": region_id,
+        "segments": segments,
+        "total_length_meters": total_length,
+        "total_weight": total_weight,
+        "start_node_dist_meters": start_node_dist,
+        "end_node_dist_meters": end_node_dist,
+    }
+
+
+@app.route("/api/golden-routes", methods=["GET", "POST", "OPTIONS"])
+def get_golden_routes():
+    """Evaluate all golden corridor regression routes live for the unlisted visual review page."""
+    if request.method == "OPTIONS":
+        return "", 200
+
+    graph = region_graphs.graph_for(UNIFIED_GRAPH_ID)
+    if graph is None:
+        build_status = get_graph_build_status(UNIFIED_GRAPH_ID)
+        return jsonify({
+            "error": {
+                "code": "region_unavailable",
+                "message": "Routing graph is not ready for front_range",
+                "details": {"region": UNIFIED_GRAPH_ID, "build": build_status},
+            }
+        }), 503
+
+    body = request.get_json(silent=True) if request.method == "POST" else None
+    raw_override_weights = body.get("weights") if isinstance(body, dict) else None
+    override_all = bool(body.get("override_scenario_weights")) if isinstance(body, dict) else False
+    if raw_override_weights is not None:
+        base_weights, weights_error = validate_route_weights(raw_override_weights)
+        if weights_error:
+            return region_error("invalid_weights", weights_error)
+    else:
+        base_weights = dict(DEFAULT_WEIGHTS)
+
+    started = time.monotonic()
+    routes_out = []
+    passed_count = 0
+
+    for sc in GOLDEN_ROUTE_SCENARIOS:
+        scenario_weights = dict(base_weights)
+        if sc.get("weights") and not override_all:
+            scenario_weights.update(sc["weights"])
+        pts = [
+            (float(sc["start"][0]), float(sc["start"][1])),
+            *[(float(wp[0]), float(wp[1])) for wp in (sc.get("waypoints") or [])],
+            (float(sc["end"][0]), float(sc["end"][1])),
+        ]
+        try:
+            payload = _compute_route_for_graph(graph, pts, scenario_weights, UNIFIED_GRAPH_ID)
+            s, errs = evaluate_golden_scenario(sc, payload)
+            status = "PASS" if not errs else "FAIL"
+            if status == "PASS":
+                passed_count += 1
+            merged_segs, crossings = compress_segments_for_map(payload.get("segments", []))
+            routes_out.append({
+                "name": sc["name"],
+                "group": golden_scenario_group(sc["name"]),
+                "status": status,
+                "errors": errs,
+                "start": list(sc["start"]),
+                "end": list(sc["end"]),
+                "waypoints": sc.get("waypoints") or [],
+                "weights": sc.get("weights"),
+                "miles": round(s["miles"], 2),
+                "sep_pct": round(s["sep_pct"], 1),
+                "quiet_pct": round(s["quiet_pct"], 1),
+                "busy_road_m": round(s["busy_road_m"], 1),
+                "unsafe_crossings": s["unsafe_crossings"],
+                "segments": merged_segs,
+                "crossings": crossings,
+                "region": payload.get("region", UNIFIED_GRAPH_ID),
+            })
+        except Exception as exc:
+            routes_out.append({
+                "name": sc["name"],
+                "group": golden_scenario_group(sc["name"]),
+                "status": "FAIL",
+                "errors": [f"routing error: {exc}"],
+                "start": list(sc["start"]),
+                "end": list(sc["end"]),
+                "waypoints": sc.get("waypoints") or [],
+                "weights": sc.get("weights"),
+                "miles": 0.0,
+                "sep_pct": 0.0,
+                "quiet_pct": 0.0,
+                "busy_road_m": 0.0,
+                "unsafe_crossings": 0,
+                "segments": [],
+                "crossings": [],
+                "region": UNIFIED_GRAPH_ID,
+            })
+
+    bike_routes_geojson = bike_routes_geojson_by_region.get(UNIFIED_GRAPH_ID)
+    if isinstance(bike_routes_geojson, str):
+        try:
+            bike_routes_geojson = json.loads(bike_routes_geojson)
+        except Exception:
+            bike_routes_geojson = None
+    layer_inspections_out = [
+        evaluate_golden_layer_inspection(spec, bike_routes_geojson)
+        for spec in GOLDEN_LAYER_INSPECTIONS
+    ]
+    layer_passed = sum(1 for item in layer_inspections_out if item["status"] == "PASS")
+
+    duration_ms = round((time.monotonic() - started) * 1000.0, 1)
+    return jsonify({
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "engine": "rust" if _is_rust_graph(graph) else "networkx",
+        "duration_ms": duration_ms,
+        "summary": {
+            "total": len(routes_out),
+            "passed": passed_count,
+            "failed": len(routes_out) - passed_count,
+        },
+        "layer_summary": {
+            "total": len(layer_inspections_out),
+            "passed": layer_passed,
+            "failed": len(layer_inspections_out) - layer_passed,
+        },
+        "infra_colors": GOLDEN_INFRA_COLORS,
+        "official_layer_colors": GOLDEN_OFFICIAL_LAYER_COLORS,
+        "weights_defaults": DEFAULT_WEIGHTS,
+        "weights_applied": base_weights,
+        "weights_metadata": WEIGHTS_METADATA,
+        "routes": routes_out,
+        "layer_inspections": layer_inspections_out,
+    })
+
 @app.route("/api/inspect-edge", methods=["GET"])
 def inspect_edge():
     """Inspect the nearest edge in the routing graph and return its full attributes and geometry."""
@@ -3344,6 +3796,48 @@ def _playgrounds_source_version_key():
     return tuple(key)
 
 
+_PLAYGROUND_CITY_TO_REGION = {
+    "boulder": "boulder",
+    "gunbarrel": "boulder",
+    "niwot": "boulder",
+    "broomfield": "broomfield",
+    "louisville": "louisville_lafayette",
+    "lafayette": "louisville_lafayette",
+    "superior": "superior",
+    "erie": "erie",
+    "westminster": "westminster",
+    "northglenn": "westminster",
+    "thornton": "westminster",
+    "arvada": "westminster",
+}
+
+
+def _infer_playground_region(lat, lon, tags=None, source_region=None):
+    """Map a playground coordinate/source to its named Front Range region ID."""
+    if source_region and source_region in REGIONS:
+        return source_region
+
+    city = infer_front_range_city(lat, lon, tags=tags)
+    if city:
+        mapped = _PLAYGROUND_CITY_TO_REGION.get(city.strip().lower())
+        if mapped and mapped in REGIONS:
+            return mapped
+
+    matches = []
+    for rid, rcfg in REGIONS.items():
+        bbox = rcfg.get("bbox")
+        if not bbox or len(bbox) != 4:
+            continue
+        south, west, north, east = bbox
+        if south <= lat <= north and west <= lon <= east:
+            area = abs(north - south) * abs(east - west)
+            matches.append((area, rid))
+    if matches:
+        matches.sort()
+        return matches[0][1]
+    return None
+
+
 def _extract_osm_playgrounds(place_cache_files, existing_results):
     """Extract named OSM leisure=playground entries and deduplicate near GIS playgrounds.
 
@@ -3380,7 +3874,14 @@ def _extract_osm_playgrounds(place_cache_files, existing_results):
             if any(haversine_distance((lat, lon), existing) < 100.0 for existing in seen_coords):
                 continue
             seen_coords.append((lat, lon))
-            osm_results.append({"name": name, "lat": lat, "lon": lon})
+            city = infer_front_range_city(lat, lon, tags=tags)
+            region = _infer_playground_region(lat, lon, tags=tags)
+            entry = {"name": name, "lat": lat, "lon": lon}
+            if region:
+                entry["region"] = region
+            if city:
+                entry["city"] = city
+            osm_results.append(entry)
     return osm_results, had_error
 
 
@@ -3395,28 +3896,35 @@ def get_unified_playgrounds():
     results = []
     had_error = False
     gis_files = iter_configured_source_files(UNIFIED_GRAPH_CONFIG, "playgrounds_cache_file", "playgrounds_cache_files")
+    gis_file_to_region = {
+        os.path.abspath(cfg["playgrounds_cache_file"]): rid
+        for rid, cfg in REGIONS.items()
+        if cfg.get("playgrounds_cache_file")
+    }
     gis_features = []
     for path in gis_files:
         if not os.path.exists(path):
             had_error = True
             continue
+        source_region = gis_file_to_region.get(os.path.abspath(path))
         try:
             with open(path, "r") as f:
-                gis_features.extend(json.load(f).get("features", []))
+                for feat in json.load(f).get("features", []):
+                    gis_features.append((feat, source_region))
         except Exception as e:
             print(f"Error reading GIS playgrounds cache {os.path.basename(path)}: {e}")
             had_error = True
 
     try:
         playgrounds = []
-        for f in gis_features:
+        for f, source_region in gis_features:
             prop = f.get("properties", {})
             geom = f.get("geometry", {})
             if prop.get("PLAYTYPE") == "Park Playground" and geom and geom.get("type") in {"Polygon", "Point"}:
-                playgrounds.append(f)
+                playgrounds.append((f, source_region))
 
-        park_counts = Counter(f["properties"].get("PROPNAME", "") for f in playgrounds)
-        for f in playgrounds:
+        park_counts = Counter(f["properties"].get("PROPNAME", "") for f, _ in playgrounds)
+        for f, source_region in playgrounds:
             prop = f["properties"]
             park_name = prop.get("PROPNAME", "Unnamed Park")
             play_name = prop.get("NAME", "Unnamed Playground")
@@ -3437,7 +3945,19 @@ def get_unified_playgrounds():
                 suffix = " ".join(unique_words) or "Playground"
                 display_name = f"{park_name} ({suffix})"
 
-            results.append({"name": display_name, "lat": lat, "lon": lon})
+            region = _infer_playground_region(lat, lon, source_region=source_region)
+            city = infer_front_range_city(lat, lon)
+            if source_region and region == source_region:
+                mapped_city_region = _PLAYGROUND_CITY_TO_REGION.get((city or "").strip().lower())
+                if mapped_city_region != source_region:
+                    city = REGIONS[source_region]["name"]
+
+            entry = {"name": display_name, "lat": lat, "lon": lon}
+            if region:
+                entry["region"] = region
+            if city:
+                entry["city"] = city
+            results.append(entry)
     except Exception as e:
         print(f"Error processing GIS playgrounds: {e}")
         had_error = True
@@ -3452,6 +3972,14 @@ def get_unified_playgrounds():
     return results
 
 
+def get_playgrounds_for_region(region_id=UNIFIED_GRAPH_ID):
+    """Return all unified playgrounds, or filter to a single named Front Range region."""
+    playgrounds = get_unified_playgrounds()
+    if not region_id or region_id == UNIFIED_GRAPH_ID:
+        return playgrounds
+    return [pg for pg in playgrounds if pg.get("region") == region_id]
+
+
 @app.route("/api/playgrounds", methods=["GET"])
 def get_playgrounds():
     """Get processed playground locations across the unified area (or filtered if requested)."""
@@ -3459,7 +3987,7 @@ def get_playgrounds():
     if not region_graphs.is_valid_region(region_id):
         return jsonify({"error": f"Invalid region: {region_id}"}), 400
     try:
-        return jsonify(get_unified_playgrounds())
+        return jsonify(get_playgrounds_for_region(region_id))
     except Exception:
         return jsonify([]), 200
 
