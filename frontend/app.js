@@ -171,29 +171,31 @@ function summarizeRouteSegments(segments = []) {
 }
 
 const OFFICIAL_ROUTE_COLORS = {
-    paths: "#00e676",
-    protected: "#00e5ff",
-    lanes: "#2979ff",
-    designated: "#b388ff",
-    other: "#90a4ae",
-    "Multi-Use Path": "#00e676",
-    "Bike Park Path": "#00e676",
-    "Soft Surface Trail": "#00e676",
-    "Protected Bike Lane": "#00e5ff",
-    "Separated Bike Lane": "#00e5ff",
-    "Contra Flow Bike Lane": "#00e5ff",
-    "On-Street Bike Lane": "#2979ff",
-    "Designated Bike Route": "#b388ff",
-    "Bikeable Shoulder": "#90a4ae"
+    paths: "#38bdf8",
+    protected: "#6366f1",
+    lanes: "#60a5fa",
+    designated: "#c084fc",
+    other: "#94a3b8",
+    "Multi-Use Path": "#38bdf8",
+    "Bike Park Path": "#38bdf8",
+    "Soft Surface Trail": "#38bdf8",
+    "Protected Bike Lane": "#6366f1",
+    "Separated Bike Lane": "#6366f1",
+    "Contra Flow Bike Lane": "#6366f1",
+    "On-Street Bike Lane": "#60a5fa",
+    "Designated Bike Route": "#c084fc",
+    "Bikeable Shoulder": "#94a3b8"
 };
 
 const OFFICIAL_ROUTE_CATEGORY_WEIGHTS = {
-    paths: 4.5,
-    protected: 4,
-    lanes: 3.5,
-    designated: 3.5,
-    other: 3
+    paths: 3.0,
+    protected: 2.8,
+    lanes: 2.4,
+    designated: 2.4,
+    other: 2.0
 };
+
+let bikeRoutesCanvasRenderer = null;
 
 // Infrastructure type to color mapping
 const INFRA_COLORS = {
@@ -1798,10 +1800,21 @@ function drawRoute(segments) {
     segments.forEach(segment => {
         const color = INFRA_COLORS[segment.type] || "#ffffff";
         const isCrossing = segment.type === "crossing_safe" || segment.type === "crossing_unsafe";
+        // Dark casing underneath gives the active route crisp separation over official bike-route layers
+        const casing = L.polyline(segment.coords, {
+            color: "#070b12",
+            weight: 10.5,
+            opacity: 0.85,
+            lineCap: "round",
+            lineJoin: "round",
+            interactive: false
+        }).addTo(map);
+        routeSegments.push(casing);
+
         const polylineOptions = {
             color: color,
-            weight: 6,
-            opacity: 0.85,
+            weight: 6.5,
+            opacity: 0.96,
             lineCap: "round",
             lineJoin: "round",
             className: "path-glow"
@@ -2949,9 +2962,21 @@ function showCrossingsNearRoute(segments) {
     });
     
     if (routePoints.length === 0) return;
-    
+
+    // Fast bounding-box pre-filter (~100m padding) before per-vertex distance checks
+    let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+    for (const pt of routePoints) {
+        if (pt[0] < minLat) minLat = pt[0];
+        if (pt[0] > maxLat) maxLat = pt[0];
+        if (pt[1] < minLon) minLon = pt[1];
+        if (pt[1] > maxLon) maxLon = pt[1];
+    }
+    const pad = 0.001;
+    minLat -= pad; maxLat += pad; minLon -= pad; maxLon += pad;
+
     // Render crossings within 40 meters of any route point
     allCrossings.forEach(c => {
+        if (c.lat < minLat || c.lat > maxLat || c.lon < minLon || c.lon > maxLon) return;
         let isNear = false;
         for (const pt of routePoints) {
             const dist = getLatLngDistance(c.lat, c.lon, pt[0], pt[1]);
@@ -3097,34 +3122,50 @@ async function showOfficialRoutes() {
         }
     }
     
+    // Place official bike routes in a dedicated pane strictly below the active route overlayPane (z-index 400)
+    // and render via Canvas in normal mode so large Front Range GIS layers stay fast and never steal clicks.
+    if (!map.getPane("bikeRoutesPane")) {
+        const pane = map.createPane("bikeRoutesPane");
+        pane.style.zIndex = 350;
+        pane.style.pointerEvents = "none";
+    }
+    if (!bikeRoutesCanvasRenderer) {
+        bikeRoutesCanvasRenderer = L.canvas({ pane: "bikeRoutesPane", padding: 0.5 });
+    }
+    const isFullDetail = requestedDetail === "full";
+
     // Draw GeoJSON layer
     bikeRoutesLayer = L.geoJSON(cachedBikeRoutesGeoJSON, {
+        pane: isFullDetail ? "overlayPane" : "bikeRoutesPane",
+        renderer: isFullDetail ? undefined : bikeRoutesCanvasRenderer,
+        interactive: isFullDetail,
         style: function (feature) {
             const props = feature.properties || {};
             const routeCategory = props.route_category;
             const type = props.FACILITYTYPE;
             const styleKey = routeCategory || type;
-            const color = OFFICIAL_ROUTE_COLORS[styleKey] || "#b0bec5";
+            const color = OFFICIAL_ROUTE_COLORS[styleKey] || "#94a3b8";
             const weight = OFFICIAL_ROUTE_CATEGORY_WEIGHTS[routeCategory]
-                || ((type === "Multi-Use Path" || type === "Bike Park Path" || type === "Soft Surface Trail") ? 4.5 : 3.5);
+                || ((type === "Multi-Use Path" || type === "Bike Park Path" || type === "Soft Surface Trail") ? 3.0 : 2.4);
             
             return {
                 color: color,
                 weight: weight,
-                opacity: 0.75,
+                opacity: 0.55,
                 lineCap: "round",
                 lineJoin: "round",
                 className: "official-bike-route-path"
             };
         },
         onEachFeature: function (feature, layer) {
+            if (!isFullDetail) return;
             const props = feature.properties || {};
             const routeCategory = props.route_category;
             const type = props.FACILITYTYPE;
             const baseWeight = OFFICIAL_ROUTE_CATEGORY_WEIGHTS[routeCategory]
-                || ((type === "Multi-Use Path" || type === "Bike Park Path" || type === "Soft Surface Trail") ? 4.5 : 3.5);
+                || ((type === "Multi-Use Path" || type === "Bike Park Path" || type === "Soft Surface Trail") ? 3.0 : 2.4);
 
-            if (requestedDetail === "full" && props.FACILITYTYPE) {
+            if (props.FACILITYTYPE) {
                 const cleanType = props.FACILITYTYPE.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
                 layer.bindTooltip(`
                     <strong>${props.name || "Official Bike Route"}</strong><br>
@@ -3135,18 +3176,18 @@ async function showOfficialRoutes() {
                 });
             }
             
-            // Hover effect
+            // Hover effect (debug full-detail mode only)
             layer.on("mouseover", function () {
                 layer.setStyle({
                     weight: baseWeight + 2,
-                    opacity: 1.0
+                    opacity: 0.9
                 });
             });
             
             layer.on("mouseout", function () {
                 layer.setStyle({
                     weight: baseWeight,
-                    opacity: 0.75
+                    opacity: 0.55
                 });
             });
         }

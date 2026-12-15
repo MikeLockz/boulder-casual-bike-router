@@ -23,12 +23,12 @@
     --color-offstreet-multiuse: #00b0ff;
     --color-ebike-restricted: #ff9100;
     
-    /* Official Bike Routes Color Scheme */
-    --color-route-multiuse: #00e676;
-    --color-route-protected: #00e5ff;
-    --color-route-lane: #2979ff;
-    --color-route-designated: #b388ff;
-    --color-route-shoulder: #90a4ae;
+    /* Official Bike Routes Color Scheme (cool blue/violet background palette, distinct from emerald active route) */
+    --color-route-multiuse: #38bdf8;
+    --color-route-protected: #6366f1;
+    --color-route-lane: #60a5fa;
+    --color-route-designated: #c084fc;
+    --color-route-shoulder: #94a3b8;
 }
 
 * {
