@@ -1797,11 +1797,20 @@ async function calculateRoute() {
 function drawRoute(segments) {
     clearPolylines();
 
+    // Draw one continuous dark casing underneath the entire route first so
+    // segment joints stay seamless while popping clearly over official bike-route layers.
+    const casingCoords = [];
     segments.forEach(segment => {
-        const color = INFRA_COLORS[segment.type] || "#ffffff";
-        const isCrossing = segment.type === "crossing_safe" || segment.type === "crossing_unsafe";
-        // Dark casing underneath gives the active route crisp separation over official bike-route layers
-        const casing = L.polyline(segment.coords, {
+        if (!Array.isArray(segment.coords)) return;
+        segment.coords.forEach(pt => {
+            const last = casingCoords[casingCoords.length - 1];
+            if (!last || last[0] !== pt[0] || last[1] !== pt[1]) {
+                casingCoords.push(pt);
+            }
+        });
+    });
+    if (casingCoords.length >= 2) {
+        const casing = L.polyline(casingCoords, {
             color: "#070b12",
             weight: 10.5,
             opacity: 0.85,
@@ -1810,7 +1819,11 @@ function drawRoute(segments) {
             interactive: false
         }).addTo(map);
         routeSegments.push(casing);
+    }
 
+    segments.forEach(segment => {
+        const color = INFRA_COLORS[segment.type] || "#ffffff";
+        const isCrossing = segment.type === "crossing_safe" || segment.type === "crossing_unsafe";
         const polylineOptions = {
             color: color,
             weight: 6.5,
