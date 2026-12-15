@@ -1279,13 +1279,20 @@ class MapViewModel {
         ]
         
         self.weightsMetadata = [
-            WeightConfig(key: "separated_path", name: "Separated Paths", description: "Multi-use paths, greenways", webIcon: "fa-leaf", iosIcon: "leaf.fill", min: 0.1, max: 2.0, step: 0.1, default: 0.2),
-            WeightConfig(key: "sharrow_minor", name: "Quiet Streets (Sharrows)", description: "Quiet streets with sharrows", webIcon: "fa-shield-halved", iosIcon: "shield.fill", min: 0.5, max: 5.0, step: 0.1, default: 1.0),
-            WeightConfig(key: "residential", name: "Residential Streets", description: "Quiet side streets", webIcon: "fa-house", iosIcon: "house.fill", min: 0.5, max: 5.0, step: 0.1, default: 1.5),
-            WeightConfig(key: "sidewalk", name: "Sidewalk Routing", description: "Pedestrian ways, slow speed", webIcon: "fa-person-walking", iosIcon: "figure.walk", min: 1.0, max: 10.0, step: 0.5, default: 3.0),
-            WeightConfig(key: "busy_with_lane", name: "Busy Roads w/ Bike Lane", description: "Secondary roads with lanes", webIcon: "fa-road", iosIcon: "road.lanes", min: 2.0, max: 15.0, step: 0.5, default: 4.0),
+            WeightConfig(key: "separated_path", name: "Separated Paths", description: "Multi-use paths, greenways", webIcon: "fa-leaf", iosIcon: "leaf.fill", min: 0.3, max: 2.0, step: 0.1, default: 0.5),
+            WeightConfig(key: "sharrow_minor", name: "Quiet Streets (Sharrows)", description: "Quiet streets with sharrows", webIcon: "fa-shield-halved", iosIcon: "shield.fill", min: 0.5, max: 5.0, step: 0.1, default: 1.5),
+            WeightConfig(key: "residential", name: "Residential Streets", description: "Quiet side streets", webIcon: "fa-house", iosIcon: "house.fill", min: 0.5, max: 5.0, step: 0.1, default: 0.7),
+            WeightConfig(key: "sidewalk", name: "Sidewalk Routing", description: "Pedestrian ways, slow speed", webIcon: "fa-person-walking", iosIcon: "figure.walk", min: 1.0, max: 10.0, step: 0.5, default: 2.0),
+            WeightConfig(key: "busy_with_lane", name: "Busy Roads w/ Bike Lane", description: "Secondary roads with lanes", webIcon: "fa-road", iosIcon: "road.lanes", min: 2.0, max: 15.0, step: 0.5, default: 5.0),
             WeightConfig(key: "busy_with_sharrow", name: "Busy Roads w/ Sharrows", description: "Arterials with sharrows", webIcon: "fa-triangle-exclamation", iosIcon: "exclamationmark.triangle.fill", min: 3.0, max: 25.0, step: 1.0, default: 8.0),
-            WeightConfig(key: "busy_undesignated", name: "Busy Roads (Undesignated)", description: "Arterials without bike infrastructure", webIcon: "fa-skull", iosIcon: "skull", min: 5.0, max: 50.0, step: 1.0, default: 15.0)
+            WeightConfig(key: "busy_undesignated", name: "Busy Roads (Undesignated)", description: "Arterials without bike infrastructure", webIcon: "fa-skull", iosIcon: "skull", min: 5.0, max: 50.0, step: 1.0, default: 15.0),
+            WeightConfig(key: "sidewalk_forced", name: "Sidewalk on 4+ Lanes", description: "Forced sidewalk walk on 4+ lane roads", webIcon: "fa-ban", iosIcon: "nosign", min: 2.0, max: 20.0, step: 1.0, default: 6.0),
+            WeightConfig(key: "crossing_safe", name: "Safe Crossings", description: "Signalized, beacon-flashing, or bike crossings", webIcon: "fa-traffic-light", iosIcon: "trafficlight.fill", min: 0.5, max: 3.0, step: 0.1, default: 1.0),
+            WeightConfig(key: "crossing_unsafe", name: "Unsignalized Crossings", description: "Unmarked or non-signalized busy street crossings", webIcon: "fa-triangle-exclamation", iosIcon: "exclamationmark.triangle.fill", min: 1.0, max: 10.0, step: 0.5, default: 6.0),
+            WeightConfig(key: "stress_low", name: "Low Stress Modifier", description: "Additional multiplier applied to low stress roads", webIcon: "fa-heart-circle-check", iosIcon: "heart.text.square.fill", min: 0.5, max: 1.5, step: 0.1, default: 0.7),
+            WeightConfig(key: "stress_high", name: "High Stress Modifier", description: "Additional penalty applied to high stress roads", webIcon: "fa-circle-exclamation", iosIcon: "exclamationmark.circle.fill", min: 1.0, max: 10.0, step: 0.5, default: 2.0),
+            WeightConfig(key: "offstreet_multiuse", name: "Multi-Use Path Modifier", description: "Additional multiplier applied to off-street paths", webIcon: "fa-tree-city", iosIcon: "tree.fill", min: 0.5, max: 1.5, step: 0.1, default: 0.8),
+            WeightConfig(key: "ebike_restricted", name: "E-Bike Prohibited Penalty", description: "Additional penalty applied if e-bikes are prohibited", webIcon: "fa-bolt-lightning", iosIcon: "bolt.fill", min: 1.0, max: 10.0, step: 0.5, default: 1.0)
         ]
         
         var newWeights: [String: Double] = [:]

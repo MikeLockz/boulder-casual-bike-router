@@ -28,6 +28,9 @@ def main():
         root=Path(temporary)
         (root/'oidc.json').write_text(json.dumps({'client_id':'colorado-bike-map-lockdev','client_secret':'disposable-not-a-real-provider-credential-00000000'}))
         run(['sudo','install','-m','600',str(root/'oidc.json'),'/etc/lockdev-apps/colorado-bike-map/oidc.json'])
+        disposable_analytics_token='disposable-analytics-summary-token-00000000'
+        (root/'analytics-summary-token').write_text(disposable_analytics_token+'\n')
+        run(['sudo','install','-o','10001','-g','10001','-m','400',str(root/'analytics-summary-token'),'/etc/lockdev-apps/colorado-bike-map/analytics-summary-token'])
         for component,file in [('backend','Dockerfile.production'),('frontend','Dockerfile.frontend'),('pocketbase','Dockerfile.pocketbase')]:
             run(['docker','buildx','build','--load','-f',file,'-t','colorado-bike-map-compose-check:'+component,'.'],300)
         environment=root/'release.env'
@@ -54,9 +57,21 @@ def main():
             ids=json.loads(subprocess.check_output(['sudo','python3','-c',query]))
             for name in ['navigation_routes','navigation_ticks','place_search_events','route_analytics_events','_superusers',*ids]:
                 assert status('/pb/api/collections/'+name+'/records')==404, 'Direct data collection exposed: '+name
-            for path in ['/pb/_/','/pb/api/settings','/pb/api/collections','/pb/api/batch','/pb/api/backups','/pb/api/files/anything',
+            for path in ['/internal/metrics','/internal/analytics-summary','/pb/_/','/pb/api/settings','/pb/api/collections','/pb/api/batch','/pb/api/backups','/pb/api/files/anything',
                          '/pb/api/collections/users/impersonate/fixtureexisting']:
-                assert status(path)==404, 'Non-client PocketBase API exposed: '+path
+                assert status(path)==404, 'Non-client PocketBase/internal API exposed: '+path
+            backend=subprocess.check_output(compose+['ps','-q','colorado-bike-map-backend'],text=True).strip()
+            backend_address=json.loads(subprocess.check_output(['docker','inspect',backend]))[0]['NetworkSettings']['Networks']['lockdev-apps-metrics']['IPAddress']
+            def backend_status(path, headers=None):
+                req=urllib.request.Request('http://'+backend_address+':3001'+path, headers=headers or {})
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as response:
+                        return response.status
+                except urllib.error.HTTPError as error:
+                    return error.code
+            assert backend_status('/internal/analytics-summary')==401, 'Analytics summary allowed without auth'
+            assert backend_status('/internal/analytics-summary', {'Authorization':'Bearer wrong-token-000000000000'})==401, 'Analytics summary allowed wrong token'
+            assert backend_status('/internal/analytics-summary', {'Authorization':'Bearer '+disposable_analytics_token})==200, 'Analytics summary rejected valid token'
         finally:
             # Avoid PocketBase logs: first-run administrative URLs contain tokens.
             run(compose+['ps','--all'])

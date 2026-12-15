@@ -1,0 +1,1076 @@
+use crate::classify::{
+    bike_edge_direction, compute_is_major_from_tags, get_way_class_and_multiplier,
+    infer_osm_roadway_stress, is_busy_highway_str, is_non_roadway_highway, is_safe_crossing_node,
+    parse_lanes_strict, TravelDirection, HW_BUSY_BIT,
+};
+use crate::geo::haversine_distance;
+use crate::graph::{CrossingRecord, Edge, NodeGridIndex, RoutingGraph};
+use crate::spatial::{OffstreetSpatialIndex, StressSpatialIndex};
+use crate::weights::{
+    FacilityCode, InfraType, OffstreetCode, RouteWeights, StressCode, FLAG_BICYCLES_PROHIBITED,
+    FLAG_DIVIDED_ARTERIAL_CROSSING, FLAG_EBIKE_PROHIBITED, FLAG_IS_MAJOR,
+};
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::Path;
+
+#[derive(Deserialize)]
+struct OsmFile {
+    #[serde(default)]
+    elements: Vec<OsmElement>,
+}
+
+#[derive(Deserialize)]
+struct OsmElement {
+    #[serde(rename = "type")]
+    el_type: String,
+    id: i64,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    #[serde(default)]
+    nodes: Vec<i64>,
+    #[serde(default)]
+    tags: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct GeoJsonFile {
+    #[serde(default)]
+    features: Vec<GeoJsonFeature>,
+}
+
+#[derive(Deserialize)]
+struct GeoJsonFeature {
+    geometry: Option<GeoJsonGeometry>,
+    #[serde(default)]
+    properties: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct GeoJsonGeometry {
+    #[serde(rename = "type")]
+    geom_type: String,
+    coordinates: serde_json::Value,
+}
+
+fn value_to_string(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn convert_tags(raw: HashMap<String, serde_json::Value>) -> HashMap<String, String> {
+    let mut out = HashMap::with_capacity(raw.len());
+    for (k, v) in raw {
+        if !v.is_null() {
+            out.insert(k, value_to_string(&v));
+        }
+    }
+    out
+}
+
+fn prop_str(props: &HashMap<String, serde_json::Value>, key: &str, default: &str) -> String {
+    match props.get(key) {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::Bool(b)) => b.to_string(),
+        _ => default.to_string(),
+    }
+}
+
+fn prop_priority(props: &HashMap<String, serde_json::Value>) -> i32 {
+    match props.get("SOURCE_PRIORITY") {
+        Some(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(10) as i32,
+        Some(serde_json::Value::String(s)) => s.parse::<i32>().unwrap_or(10),
+        _ => 10,
+    }
+}
+
+fn extract_line_paths(geom: &GeoJsonGeometry) -> Vec<Vec<[f64; 2]>> {
+    let mut paths = Vec::new();
+    match geom.geom_type.as_str() {
+        "LineString" => {
+            if let Some(arr) = geom.coordinates.as_array() {
+                let mut line = Vec::with_capacity(arr.len());
+                for pt in arr {
+                    if let Some(coords) = pt.as_array() {
+                        if coords.len() >= 2 {
+                            if let (Some(lon), Some(lat)) = (coords[0].as_f64(), coords[1].as_f64())
+                            {
+                                line.push([lon, lat]);
+                            }
+                        }
+                    }
+                }
+                if line.len() >= 2 {
+                    paths.push(line);
+                }
+            }
+        }
+        "MultiLineString" => {
+            if let Some(lines) = geom.coordinates.as_array() {
+                for line_val in lines {
+                    if let Some(arr) = line_val.as_array() {
+                        let mut line = Vec::with_capacity(arr.len());
+                        for pt in arr {
+                            if let Some(coords) = pt.as_array() {
+                                if coords.len() >= 2 {
+                                    if let (Some(lon), Some(lat)) =
+                                        (coords[0].as_f64(), coords[1].as_f64())
+                                    {
+                                        line.push([lon, lat]);
+                                    }
+                                }
+                            }
+                        }
+                        if line.len() >= 2 {
+                            paths.push(line);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    paths
+}
+
+struct OsmNode {
+    lat: f64,
+    lon: f64,
+    tags: HashMap<String, String>,
+}
+
+struct OsmWay {
+    id: i64,
+    nodes: Vec<i64>,
+    tags: HashMap<String, String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Orientation {
+    NS,
+    EW,
+}
+
+#[derive(Clone)]
+struct PendingEdge {
+    u_key: (i64, u8),
+    v_key: (i64, u8),
+    u_lat: f64,
+    u_lon: f64,
+    v_lat: f64,
+    v_lon: f64,
+    length: f64,
+    way_id: i64,
+    name: String,
+    infra_type: InfraType,
+    bikestress: String,
+    facility_type: String,
+    offstreet_type: String,
+    flags: u8,
+    tags_ref: TagsRef,
+    keep_existing: bool,
+}
+
+#[derive(Clone, Copy)]
+enum TagsRef {
+    Way(usize),
+    Node(i64),
+}
+
+struct StringInterner {
+    map: FxHashMap<String, usize>,
+    items: Vec<String>,
+}
+
+impl StringInterner {
+    fn new() -> Self {
+        Self {
+            map: FxHashMap::default(),
+            items: Vec::new(),
+        }
+    }
+
+    fn intern(&mut self, s: &str) -> usize {
+        if let Some(&id) = self.map.get(s) {
+            return id;
+        }
+        let id = self.items.len();
+        self.items.push(s.to_string());
+        self.map.insert(s.to_string(), id);
+        id
+    }
+}
+
+struct Dsu {
+    parent: Vec<u32>,
+    size: Vec<u32>,
+}
+
+impl Dsu {
+    fn new(n: usize) -> Self {
+        Self {
+            parent: (0..n as u32).collect(),
+            size: vec![1; n],
+        }
+    }
+
+    fn find(&mut self, mut x: u32) -> u32 {
+        while self.parent[x as usize] != x {
+            let p = self.parent[x as usize];
+            self.parent[x as usize] = self.parent[p as usize];
+            x = p;
+        }
+        x
+    }
+
+    fn union(&mut self, a: u32, b: u32) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra == rb {
+            return;
+        }
+        if self.size[ra as usize] < self.size[rb as usize] {
+            self.parent[ra as usize] = rb;
+            self.size[rb as usize] += self.size[ra as usize];
+        } else {
+            self.parent[rb as usize] = ra;
+            self.size[ra as usize] += self.size[rb as usize];
+        }
+    }
+}
+
+pub fn build_graph_from_files(
+    osm_files: &[String],
+    stress_files: &[String],
+    offstreet_files: &[String],
+    weights: &RouteWeights,
+) -> Result<RoutingGraph, String> {
+    // Load OSM, Stress GIS, and Offstreet GIS files in parallel.
+    let (osm_res, (stress_idx, offstreet_idx)) = rayon::join(
+        || load_merged_osm(osm_files),
+        || {
+            rayon::join(
+                || load_stress_index(stress_files),
+                || load_offstreet_index(offstreet_files),
+            )
+        },
+    );
+
+    let (osm_nodes, osm_ways) = osm_res?;
+
+    // Phase 1: Parse node flags, safe crossings, node_highways, and 4-lane ways.
+    let mut safe_crossing_nodes: FxHashSet<i64> = FxHashSet::default();
+    for (&nid, node) in &osm_nodes {
+        if is_safe_crossing_node(&node.tags) {
+            safe_crossing_nodes.insert(nid);
+        }
+    }
+
+    let mut node_busy_flags: FxHashMap<i64, u8> = FxHashMap::default();
+    let mut four_lane_ways: FxHashSet<i64> = FxHashSet::default();
+    let mut four_lane_nodes: FxHashSet<i64> = FxHashSet::default();
+    let mut node_to_four_lane_way: FxHashMap<i64, i64> = FxHashMap::default();
+    let mut way_orientations: FxHashMap<i64, Orientation> = FxHashMap::default();
+
+    for way in &osm_ways {
+        let highway = way.tags.get("highway").map(|s| s.as_str()).unwrap_or("");
+        if !highway.is_empty() && is_busy_highway_str(highway) {
+            for &nid in &way.nodes {
+                *node_busy_flags.entry(nid).or_insert(0) |= HW_BUSY_BIT;
+            }
+        }
+
+        if highway.is_empty()
+            || matches!(
+                highway,
+                "motorway" | "motorway_link" | "trunk" | "trunk_link"
+            )
+        {
+            continue;
+        }
+
+        let (lanes, has_explicit_lanes) = parse_lanes_strict(&way.tags);
+        let oneway = way.tags.get("oneway").map(|s| s.as_str()).unwrap_or("");
+        let is_divided_arterial = matches!(oneway, "yes" | "1" | "true" | "-1")
+            && has_explicit_lanes
+            && lanes >= 2
+            && matches!(
+                highway,
+                "primary" | "primary_link" | "secondary" | "secondary_link"
+            );
+
+        if lanes >= 4 || is_divided_arterial {
+            four_lane_ways.insert(way.id);
+            for &nid in &way.nodes {
+                four_lane_nodes.insert(nid);
+                node_to_four_lane_way.entry(nid).or_insert(way.id);
+            }
+
+            let mut min_lat = f64::INFINITY;
+            let mut max_lat = f64::NEG_INFINITY;
+            let mut min_lon = f64::INFINITY;
+            let mut max_lon = f64::NEG_INFINITY;
+            let mut count = 0usize;
+            for &nid in &way.nodes {
+                if let Some(n) = osm_nodes.get(&nid) {
+                    min_lat = min_lat.min(n.lat);
+                    max_lat = max_lat.max(n.lat);
+                    min_lon = min_lon.min(n.lon);
+                    max_lon = max_lon.max(n.lon);
+                    count += 1;
+                }
+            }
+            let orientation = if count > 0 && (max_lat - min_lat) > (max_lon - min_lon) {
+                Orientation::NS
+            } else if count > 0 {
+                Orientation::EW
+            } else {
+                Orientation::NS
+            };
+            way_orientations.insert(way.id, orientation);
+        }
+    }
+
+    // Phase 2: Parallel way processing (spatial matching & edge generation in OSM way order).
+    let per_way_edges: Vec<Vec<PendingEdge>> = osm_ways
+        .par_iter()
+        .enumerate()
+        .map(|(way_idx, way)| {
+            let mut out = Vec::new();
+            let (infra_type, multiplier) = get_way_class_and_multiplier(
+                &way.tags,
+                weights,
+                &way.nodes,
+                &safe_crossing_nodes,
+                &node_busy_flags,
+            );
+            let is_four_lane = four_lane_ways.contains(&way.id);
+            if (infra_type == InfraType::Blocked || multiplier >= 100_000.0) && !is_four_lane {
+                return out;
+            }
+
+            let way_name = way
+                .tags
+                .get("name")
+                .map(|s| s.as_str())
+                .unwrap_or("Unnamed Path");
+            let is_major_way = compute_is_major_from_tags(&way.tags);
+            let highway = way.tags.get("highway").map(|s| s.as_str()).unwrap_or("");
+            let is_roadway = !is_non_roadway_highway(highway);
+            let oneway_raw = way.tags.get("oneway").map(|s| s.as_str()).unwrap_or("");
+
+            if is_four_lane {
+                if infra_type != InfraType::Blocked && multiplier < 100_000.0 {
+                    for pair in way.nodes.windows(2) {
+                        let (u, v) = (pair[0], pair[1]);
+                        let (Some(nu), Some(nv)) = (osm_nodes.get(&u), osm_nodes.get(&v)) else {
+                            continue;
+                        };
+                        let dist = haversine_distance(nu.lat, nu.lon, nv.lat, nv.lon);
+                        let (
+                            edge_infra,
+                            stress_str,
+                            facility_str,
+                            offstreet_str,
+                            flags,
+                            direction,
+                        ) = classify_edge_segment(
+                            nu,
+                            nv,
+                            way,
+                            infra_type,
+                            is_major_way,
+                            is_roadway,
+                            oneway_raw,
+                            &stress_idx,
+                            &offstreet_idx,
+                        );
+
+                        let push_edge = |out: &mut Vec<PendingEdge>,
+                                         u_key: (i64, u8),
+                                         v_key: (i64, u8),
+                                         u_lat: f64,
+                                         u_lon: f64,
+                                         v_lat: f64,
+                                         v_lon: f64| {
+                            out.push(PendingEdge {
+                                u_key,
+                                v_key,
+                                u_lat,
+                                u_lon,
+                                v_lat,
+                                v_lon,
+                                length: dist,
+                                way_id: way.id,
+                                name: way_name.to_string(),
+                                infra_type: edge_infra,
+                                bikestress: stress_str.clone(),
+                                facility_type: facility_str.clone(),
+                                offstreet_type: offstreet_str.clone(),
+                                flags,
+                                tags_ref: TagsRef::Way(way_idx),
+                                keep_existing: false,
+                            });
+                        };
+
+                        if matches!(direction, TravelDirection::Both | TravelDirection::Forward) {
+                            push_edge(&mut out, (u, 1), (v, 1), nu.lat, nu.lon, nv.lat, nv.lon);
+                            push_edge(&mut out, (u, 2), (v, 2), nu.lat, nu.lon, nv.lat, nv.lon);
+                        }
+                        if matches!(direction, TravelDirection::Both | TravelDirection::Reverse) {
+                            push_edge(&mut out, (v, 1), (u, 1), nv.lat, nv.lon, nu.lat, nu.lon);
+                            push_edge(&mut out, (v, 2), (u, 2), nv.lat, nv.lon, nu.lat, nu.lon);
+                        }
+                    }
+                }
+
+                // Synthetic crossing edges between side1 and side2
+                let is_divided_carriageway = matches!(
+                    oneway_raw.trim().to_ascii_lowercase().as_str(),
+                    "yes" | "1" | "true" | "-1"
+                );
+                let crossing_name = format!("{} Crossing", way_name);
+                for &nid in &way.nodes {
+                    let Some(node) = osm_nodes.get(&nid) else {
+                        continue;
+                    };
+                    let crossing_infra = if safe_crossing_nodes.contains(&nid) {
+                        InfraType::CrossingSafe
+                    } else {
+                        InfraType::CrossingUnsafe
+                    };
+                    let mut flags = 0u8;
+                    if is_divided_carriageway {
+                        flags |= FLAG_DIVIDED_ARTERIAL_CROSSING;
+                    }
+                    // Python's compute_is_major_from_tags(node_tags) fallback for crossing edges
+                    if compute_is_major_from_tags(&node.tags) {
+                        flags |= FLAG_IS_MAJOR;
+                    }
+                    for &(s1, s2) in &[(1u8, 2u8), (2u8, 1u8)] {
+                        out.push(PendingEdge {
+                            u_key: (nid, s1),
+                            v_key: (nid, s2),
+                            u_lat: node.lat,
+                            u_lon: node.lon,
+                            v_lat: node.lat,
+                            v_lon: node.lon,
+                            length: 15.0,
+                            way_id: -1,
+                            name: crossing_name.clone(),
+                            infra_type: crossing_infra,
+                            bikestress: "None".to_string(),
+                            facility_type: "None".to_string(),
+                            offstreet_type: "None".to_string(),
+                            flags,
+                            tags_ref: TagsRef::Node(nid),
+                            keep_existing: true,
+                        });
+                    }
+                }
+            } else {
+                for pair in way.nodes.windows(2) {
+                    let (u, v) = (pair[0], pair[1]);
+                    let (Some(nu), Some(nv)) = (osm_nodes.get(&u), osm_nodes.get(&v)) else {
+                        continue;
+                    };
+                    let u_side = if four_lane_nodes.contains(&u) {
+                        let parent_way_id = node_to_four_lane_way[&u];
+                        match way_orientations[&parent_way_id] {
+                            Orientation::NS => {
+                                if nv.lon > nu.lon {
+                                    1
+                                } else {
+                                    2
+                                }
+                            }
+                            Orientation::EW => {
+                                if nv.lat > nu.lat {
+                                    1
+                                } else {
+                                    2
+                                }
+                            }
+                        }
+                    } else {
+                        0
+                    };
+                    let v_side = if four_lane_nodes.contains(&v) {
+                        let parent_way_id = node_to_four_lane_way[&v];
+                        match way_orientations[&parent_way_id] {
+                            Orientation::NS => {
+                                if nu.lon > nv.lon {
+                                    1
+                                } else {
+                                    2
+                                }
+                            }
+                            Orientation::EW => {
+                                if nu.lat > nv.lat {
+                                    1
+                                } else {
+                                    2
+                                }
+                            }
+                        }
+                    } else {
+                        0
+                    };
+
+                    let dist = haversine_distance(nu.lat, nu.lon, nv.lat, nv.lon);
+                    let (edge_infra, stress_str, facility_str, offstreet_str, flags, direction) =
+                        classify_edge_segment(
+                            nu,
+                            nv,
+                            way,
+                            infra_type,
+                            is_major_way,
+                            is_roadway,
+                            oneway_raw,
+                            &stress_idx,
+                            &offstreet_idx,
+                        );
+
+                    let u_key = (u, u_side);
+                    let v_key = (v, v_side);
+
+                    if matches!(direction, TravelDirection::Both | TravelDirection::Forward) {
+                        out.push(PendingEdge {
+                            u_key,
+                            v_key,
+                            u_lat: nu.lat,
+                            u_lon: nu.lon,
+                            v_lat: nv.lat,
+                            v_lon: nv.lon,
+                            length: dist,
+                            way_id: way.id,
+                            name: way_name.to_string(),
+                            infra_type: edge_infra,
+                            bikestress: stress_str.clone(),
+                            facility_type: facility_str.clone(),
+                            offstreet_type: offstreet_str.clone(),
+                            flags,
+                            tags_ref: TagsRef::Way(way_idx),
+                            keep_existing: false,
+                        });
+                    }
+                    if matches!(direction, TravelDirection::Both | TravelDirection::Reverse) {
+                        out.push(PendingEdge {
+                            u_key: v_key,
+                            v_key: u_key,
+                            u_lat: nv.lat,
+                            u_lon: nv.lon,
+                            v_lat: nu.lat,
+                            v_lon: nu.lon,
+                            length: dist,
+                            way_id: way.id,
+                            name: way_name.to_string(),
+                            infra_type: edge_infra,
+                            bikestress: stress_str,
+                            facility_type: facility_str,
+                            offstreet_type: offstreet_str,
+                            flags,
+                            tags_ref: TagsRef::Way(way_idx),
+                            keep_existing: false,
+                        });
+                    }
+                }
+            }
+
+            out
+        })
+        .collect();
+
+    // Sequential deterministic assembly (exact nx.DiGraph add_edge / has_edge semantics)
+    let mut node_key_to_raw: FxHashMap<(i64, u8), u32> = FxHashMap::default();
+    let mut raw_lat: Vec<f64> = Vec::new();
+    let mut raw_lon: Vec<f64> = Vec::new();
+
+    let mut edge_map: FxHashMap<(u32, u32), Edge> = FxHashMap::default();
+    let mut name_interner = StringInterner::new();
+    let mut stress_interner = StringInterner::new();
+    let mut facility_interner = StringInterner::new();
+    let mut offstreet_interner = StringInterner::new();
+
+    // Pre-seed "None" at index 0 for readability
+    stress_interner.intern("None");
+    facility_interner.intern("None");
+    offstreet_interner.intern("None");
+
+    // Deduplicate tag sets by Way index or Node id
+    let mut tag_sets: Vec<Vec<(String, String)>> = vec![Vec::new()]; // 0 = empty tags
+    let mut way_tags_id: FxHashMap<usize, u32> = FxHashMap::default();
+    let mut node_tags_id: FxHashMap<i64, u32> = FxHashMap::default();
+
+    let mut get_or_add_node = |key: (i64, u8), lat: f64, lon: f64| -> u32 {
+        if let Some(&id) = node_key_to_raw.get(&key) {
+            return id;
+        }
+        let id = raw_lat.len() as u32;
+        raw_lat.push(lat);
+        raw_lon.push(lon);
+        node_key_to_raw.insert(key, id);
+        id
+    };
+
+    for way_edges in per_way_edges {
+        for pe in way_edges {
+            let u = get_or_add_node(pe.u_key, pe.u_lat, pe.u_lon);
+            let v = get_or_add_node(pe.v_key, pe.v_lat, pe.v_lon);
+
+            if pe.keep_existing && edge_map.contains_key(&(u, v)) {
+                continue;
+            }
+
+            let tags_id = match pe.tags_ref {
+                TagsRef::Way(w_idx) => *way_tags_id.entry(w_idx).or_insert_with(|| {
+                    let t = &osm_ways[w_idx].tags;
+                    if t.is_empty() {
+                        0
+                    } else {
+                        let id = tag_sets.len() as u32;
+                        let mut pairs: Vec<(String, String)> =
+                            t.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                        tag_sets.push(pairs);
+                        id
+                    }
+                }),
+                TagsRef::Node(nid) => *node_tags_id.entry(nid).or_insert_with(|| {
+                    if let Some(node) = osm_nodes.get(&nid) {
+                        if node.tags.is_empty() {
+                            0
+                        } else {
+                            let id = tag_sets.len() as u32;
+                            let mut pairs: Vec<(String, String)> = node
+                                .tags
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect();
+                            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                            tag_sets.push(pairs);
+                            id
+                        }
+                    } else {
+                        0
+                    }
+                }),
+            };
+
+            let name_id = name_interner.intern(&pe.name) as u32;
+            let bikestress_id = stress_interner.intern(&pe.bikestress) as u16;
+            let facility_type_id = facility_interner.intern(&pe.facility_type) as u16;
+            let offstreet_type_id = offstreet_interner.intern(&pe.offstreet_type) as u16;
+
+            let edge = Edge {
+                source: u,
+                target: v,
+                length: pe.length,
+                way_id: pe.way_id,
+                name_id,
+                tags_id,
+                infra_type: pe.infra_type,
+                facility_code: FacilityCode::from_str(&pe.facility_type),
+                stress_code: StressCode::from_str(&pe.bikestress),
+                offstreet_code: OffstreetCode::from_str(&pe.offstreet_type),
+                bikestress_id,
+                facility_type_id,
+                offstreet_type_id,
+                flags: pe.flags,
+            };
+            edge_map.insert((u, v), edge);
+        }
+    }
+
+    // Build crossings list (mirrors get_crossings in backend/app.py)
+    let mut crossings = Vec::new();
+    for (&nid, node) in &osm_nodes {
+        let highway = node.tags.get("highway").map(|s| s.as_str()).unwrap_or("");
+        if highway == "crossing" || highway == "traffic_signals" {
+            let is_safe = safe_crossing_nodes.contains(&nid);
+            if four_lane_nodes.contains(&nid) || is_safe {
+                let (crossing_type, description) = if is_safe {
+                    let bike = node.tags.get("bicycle").map(|s| s.as_str()).unwrap_or("");
+                    let cbike = node
+                        .tags
+                        .get("crossing:bicycle")
+                        .map(|s| s.as_str())
+                        .unwrap_or("");
+                    if matches!(bike, "yes" | "designated") || matches!(cbike, "yes" | "designated")
+                    {
+                        ("bike_signal", "Dedicated Bike Signal")
+                    } else {
+                        ("stop_light", "Signalized Crossing (Stop Light)")
+                    }
+                } else {
+                    ("crosswalk", "Unsignalized Crosswalk")
+                };
+
+                let tags_id = *node_tags_id.entry(nid).or_insert_with(|| {
+                    if node.tags.is_empty() {
+                        0
+                    } else {
+                        let id = tag_sets.len() as u32;
+                        let mut pairs: Vec<(String, String)> = node
+                            .tags
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect();
+                        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                        tag_sets.push(pairs);
+                        id
+                    }
+                });
+
+                crossings.push(CrossingRecord {
+                    id: nid,
+                    lat: node.lat,
+                    lon: node.lon,
+                    crossing_type: crossing_type.to_string(),
+                    description: description.to_string(),
+                    tags_id,
+                });
+            }
+        }
+    }
+    crossings.sort_by_key(|c| c.id);
+
+    // Filter to largest weakly connected component
+    let raw_n = raw_lat.len();
+    let mut dsu = Dsu::new(raw_n);
+    for &(u, v) in edge_map.keys() {
+        dsu.union(u, v);
+    }
+
+    let mut comp_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut largest_root = 0u32;
+    let mut largest_count = 0u32;
+    for i in 0..raw_n as u32 {
+        let r = dsu.find(i);
+        let c = comp_counts.entry(r).or_insert(0);
+        *c += 1;
+        if *c > largest_count {
+            largest_count = *c;
+            largest_root = r;
+        }
+    }
+
+    let mut old_to_new: Vec<u32> = vec![u32::MAX; raw_n];
+    let mut node_lat: Vec<f64> = Vec::with_capacity(largest_count as usize);
+    let mut node_lon: Vec<f64> = Vec::with_capacity(largest_count as usize);
+    for i in 0..raw_n {
+        if raw_n == 0 || dsu.find(i as u32) == largest_root {
+            let new_id = node_lat.len() as u32;
+            old_to_new[i] = new_id;
+            node_lat.push(raw_lat[i]);
+            node_lon.push(raw_lon[i]);
+        }
+    }
+
+    let num_nodes = node_lat.len();
+    let mut kept_edges: Vec<Edge> = Vec::with_capacity(edge_map.len());
+    for (_, mut edge) in edge_map {
+        let nu = old_to_new[edge.source as usize];
+        let nv = old_to_new[edge.target as usize];
+        if nu != u32::MAX && nv != u32::MAX {
+            edge.source = nu;
+            edge.target = nv;
+            kept_edges.push(edge);
+        }
+    }
+
+    // Sort edges by (source, target) to construct CSR cleanly and deterministically
+    kept_edges.sort_unstable_by(|a, b| a.source.cmp(&b.source).then(a.target.cmp(&b.target)));
+
+    let mut adj_offsets: Vec<u32> = vec![0; num_nodes + 1];
+    for e in &kept_edges {
+        adj_offsets[e.source as usize + 1] += 1;
+    }
+    for i in 0..num_nodes {
+        adj_offsets[i + 1] += adj_offsets[i];
+    }
+
+    // Build incoming edge CSR for O(deg) inspect_edge lookup
+    let mut in_counts: Vec<u32> = vec![0; num_nodes + 1];
+    for e in &kept_edges {
+        in_counts[e.target as usize + 1] += 1;
+    }
+    for i in 0..num_nodes {
+        in_counts[i + 1] += in_counts[i];
+    }
+    let in_offsets = in_counts.clone();
+    let mut in_cursor = in_counts;
+    let mut in_edge_ids: Vec<u32> = vec![0; kept_edges.len()];
+    for (eid, e) in kept_edges.iter().enumerate() {
+        let pos = in_cursor[e.target as usize] as usize;
+        in_edge_ids[pos] = eid as u32;
+        in_cursor[e.target as usize] += 1;
+    }
+
+    let node_grid = NodeGridIndex::build(&node_lat, &node_lon, 0.002);
+
+    Ok(RoutingGraph {
+        node_lat,
+        node_lon,
+        adj_offsets,
+        edges: kept_edges,
+        in_offsets,
+        in_edge_ids,
+        names: name_interner.items,
+        bikestress_strings: stress_interner.items,
+        facility_strings: facility_interner.items,
+        offstreet_strings: offstreet_interner.items,
+        tag_sets,
+        node_grid,
+        crossings,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_edge_segment(
+    nu: &OsmNode,
+    nv: &OsmNode,
+    way: &OsmWay,
+    base_infra: InfraType,
+    is_major_way: bool,
+    is_roadway: bool,
+    oneway_raw: &str,
+    stress_idx: &Option<StressSpatialIndex>,
+    offstreet_idx: &Option<OffstreetSpatialIndex>,
+) -> (InfraType, String, String, String, u8, TravelDirection) {
+    let mut edge_infra = base_infra;
+
+    let (mut stress_str, mut facility_str) = if is_roadway {
+        if let Some(ref idx) = stress_idx {
+            let (s, f) = idx.match_stress_for_edge(nu.lat, nu.lon, nv.lat, nv.lon);
+            let mut fac = f.to_string();
+            if fac != "Contra Flow Bike Lane"
+                && matches!(oneway_raw, "yes" | "1" | "true")
+                && idx.has_nearby_facility(
+                    nu.lat,
+                    nu.lon,
+                    nv.lat,
+                    nv.lon,
+                    "Contra Flow Bike Lane",
+                    15.0,
+                    30.0,
+                )
+            {
+                fac = "Contra Flow Bike Lane".to_string();
+            }
+            (s.to_string(), fac)
+        } else {
+            ("None".to_string(), "None".to_string())
+        }
+    } else {
+        ("None".to_string(), "None".to_string())
+    };
+
+    let (mut offstreet_str, bicycles_allowed, ebike_allowed) = if let Some(ref idx) = offstreet_idx {
+        let (o, b, e) = idx.match_offstreet_for_edge(nu.lat, nu.lon, nv.lat, nv.lon);
+        (o.to_string(), b.to_string(), e.to_string())
+    } else {
+        ("None".to_string(), "Yes".to_string(), "Yes".to_string())
+    };
+
+    let offstreet_code = OffstreetCode::from_str(&offstreet_str);
+    if is_roadway && offstreet_code.is_trail() {
+        offstreet_str = "None".to_string();
+    }
+    if is_roadway && facility_str == "None" && offstreet_str == "On-Street Bike Lane" {
+        facility_str = "On-Street Bike Lane".to_string();
+    }
+    if is_roadway && stress_str == "None" {
+        stress_str = infer_osm_roadway_stress(&way.tags, is_major_way).to_string();
+    }
+    if !is_roadway
+        && !matches!(
+            edge_infra,
+            InfraType::CrossingSafe | InfraType::CrossingUnsafe
+        )
+        && bicycles_allowed != "No"
+        && OffstreetCode::from_str(&offstreet_str).is_trail()
+    {
+        edge_infra = InfraType::SeparatedPath;
+        stress_str = "Low".to_string();
+    }
+
+    let mut flags = 0u8;
+    if is_major_way {
+        flags |= FLAG_IS_MAJOR;
+    }
+    if bicycles_allowed == "No" {
+        flags |= FLAG_BICYCLES_PROHIBITED;
+    }
+    if ebike_allowed == "No" {
+        flags |= FLAG_EBIKE_PROHIBITED;
+    }
+
+    let direction = bike_edge_direction(&way.tags, &facility_str);
+    (
+        edge_infra,
+        stress_str,
+        facility_str,
+        offstreet_str,
+        flags,
+        direction,
+    )
+}
+
+fn load_merged_osm(osm_files: &[String]) -> Result<(FxHashMap<i64, OsmNode>, Vec<OsmWay>), String> {
+    let mut seen_nodes: FxHashSet<i64> = FxHashSet::default();
+    let mut seen_ways: FxHashSet<i64> = FxHashSet::default();
+    let mut nodes: FxHashMap<i64, OsmNode> = FxHashMap::default();
+    let mut ways: Vec<OsmWay> = Vec::new();
+
+    for path in osm_files {
+        if path.is_empty() || !Path::new(path).exists() {
+            return Err(format!("Missing required OSM file: {}", path));
+        }
+        let file =
+            File::open(path).map_err(|e| format!("Failed to open OSM file {}: {}", path, e))?;
+        let parsed: OsmFile = serde_json::from_reader(BufReader::new(file))
+            .map_err(|e| format!("Failed to parse OSM file {}: {}", path, e))?;
+
+        for el in parsed.elements {
+            match el.el_type.as_str() {
+                "node" => {
+                    if !seen_nodes.insert(el.id) {
+                        continue;
+                    }
+                    if let (Some(lat), Some(lon)) = (el.lat, el.lon) {
+                        nodes.insert(
+                            el.id,
+                            OsmNode {
+                                lat,
+                                lon,
+                                tags: convert_tags(el.tags),
+                            },
+                        );
+                    }
+                }
+                "way" => {
+                    if !seen_ways.insert(el.id) {
+                        continue;
+                    }
+                    ways.push(OsmWay {
+                        id: el.id,
+                        nodes: el.nodes,
+                        tags: convert_tags(el.tags),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok((nodes, ways))
+}
+
+fn load_stress_index(stress_files: &[String]) -> Option<StressSpatialIndex> {
+    if stress_files.is_empty() {
+        return None;
+    }
+    let mut idx = StressSpatialIndex::new(0.001);
+    let mut loaded_any = false;
+
+    for path in stress_files {
+        if path.is_empty() || !Path::new(path).exists() {
+            continue;
+        }
+        let Ok(file) = File::open(path) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_reader::<_, GeoJsonFile>(BufReader::new(file)) else {
+            continue;
+        };
+        loaded_any = true;
+        for feat in parsed.features {
+            let Some(geom) = feat.geometry else {
+                continue;
+            };
+            let priority = prop_priority(&feat.properties);
+            let stress = prop_str(&feat.properties, "BIKESTRESS", "None");
+            let facility = prop_str(&feat.properties, "FACILITYTYPE", "None");
+            for line in extract_line_paths(&geom) {
+                for pair in line.windows(2) {
+                    idx.add_segment(
+                        pair[0][1],
+                        pair[0][0],
+                        pair[1][1],
+                        pair[1][0],
+                        priority,
+                        stress.clone(),
+                        facility.clone(),
+                    );
+                }
+            }
+        }
+    }
+
+    if loaded_any {
+        Some(idx)
+    } else {
+        None
+    }
+}
+
+fn load_offstreet_index(offstreet_files: &[String]) -> Option<OffstreetSpatialIndex> {
+    if offstreet_files.is_empty() {
+        return None;
+    }
+    let mut idx = OffstreetSpatialIndex::new(0.001);
+    let mut loaded_any = false;
+
+    for path in offstreet_files {
+        if path.is_empty() || !Path::new(path).exists() {
+            continue;
+        }
+        let Ok(file) = File::open(path) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_reader::<_, GeoJsonFile>(BufReader::new(file)) else {
+            continue;
+        };
+        loaded_any = true;
+        for feat in parsed.features {
+            let Some(geom) = feat.geometry else {
+                continue;
+            };
+            let priority = prop_priority(&feat.properties);
+            let facility = prop_str(&feat.properties, "FACILITYTYPE", "None");
+            let bicycles = prop_str(&feat.properties, "BICYCLES", "Yes");
+            let ebike = prop_str(&feat.properties, "EBIKE", "Yes");
+            for line in extract_line_paths(&geom) {
+                for pair in line.windows(2) {
+                    idx.add_segment(
+                        pair[0][1],
+                        pair[0][0],
+                        pair[1][1],
+                        pair[1][0],
+                        priority,
+                        facility.clone(),
+                        bicycles.clone(),
+                        ebike.clone(),
+                    );
+                }
+            }
+        }
+    }
+
+    if loaded_any {
+        Some(idx)
+    } else {
+        None
+    }
+}

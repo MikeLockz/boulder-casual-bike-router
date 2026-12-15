@@ -110,8 +110,14 @@ image/runtime and native-auth checks.
 `GET /api/health?region=boulder` and `?region=broomfield` must both become ready.
 Flask runs one Gunicorn worker with eight threads; that worker owns both graphs.
 `GET /internal/metrics` is private to the collector; nginx explicitly returns
-404 for `/internal/`. Route metrics contain only known region/status labels,
-never user IDs, coordinates or request tokens. Production has no backend/PB ports.
+404 for `/internal/`. Route metrics contain only known region/status/route-type labels,
+never user IDs, coordinates or request tokens. `GET /internal/analytics-summary`
+exposes PII-free aggregated route/search/navigation product analytics exclusively
+for Grafana: frontend nginx returns 404 for `/internal/`, VM 110 Traefik restricts
+the route to the Grafana host allowlist, and Flask enforces fail-closed Bearer
+token authentication via `/run/secrets/colorado-bike-map-analytics-token`
+(mounted read-only from `/etc/lockdev-apps/colorado-bike-map/analytics-summary-token`,
+owned `10001:10001` mode `0400`). Production has no backend/PB ports.
 
 The independent backup controller stops only Colorado Bike Map backend/PocketBase, cold
 copies all PB files, restarts in a finally path, checks SQLite copies, verifies a

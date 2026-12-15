@@ -4,6 +4,11 @@
 !requirements.txt
 !backend/
 !backend/**
+!rust/
+!rust/bike_routing_core/
+!rust/bike_routing_core/Cargo.toml
+!rust/bike_routing_core/Cargo.lock
+!rust/bike_routing_core/src/**
 !tools/data_bundle.py
 !frontend/
 !frontend/**

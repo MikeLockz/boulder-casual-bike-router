@@ -75,7 +75,7 @@ migrate((app) => {
       "description": "Multi-use paths, greenways, cycletracks",
       "web_icon": "fa-leaf",
       "ios_icon": "leaf.fill",
-      "min": 0.1, "max": 2.0, "step": 0.1,
+      "min": 0.3, "max": 2.0, "step": 0.1,
       "default": 0.5
     },
     {
@@ -165,7 +165,7 @@ migrate((app) => {
       "description": "Additional multiplier applied to streets matching Low Traffic Stress overlay",
       "web_icon": "fa-heart-circle-check",
       "ios_icon": "heart.text.square.fill",
-      "min": 0.1, "max": 1.5, "step": 0.1,
+      "min": 0.5, "max": 1.5, "step": 0.1,
       "default": 0.7
     },
     {
@@ -183,7 +183,7 @@ migrate((app) => {
       "description": "Additional multiplier applied to off-street Multi-Use Paths",
       "web_icon": "fa-tree-city",
       "ios_icon": "tree.fill",
-      "min": 0.1, "max": 1.5, "step": 0.1,
+      "min": 0.5, "max": 1.5, "step": 0.1,
       "default": 0.8
     },
     {

@@ -533,6 +533,131 @@ class MultiRegionContractTests(unittest.TestCase):
         )
         self.assertEqual(rounded_only, [[-105.24, 40.015], [-105.239, 40.016]])
 
+    def test_effective_multiplier_floor_prevents_extreme_trail_detour_collapse(self):
+        aggressive = {
+            **router.DEFAULT_WEIGHTS,
+            "separated_path": 0.1,
+            "stress_low": 0.1,
+            "offstreet_multiuse": 0.1,
+        }
+        trail_edge = {
+            "length": 100.0,
+            "type": "separated_path",
+            "bikestress": "Low",
+            "offstreet_type": "Multi-Use Path",
+            "facility_type": "None",
+            "is_major": False,
+            "tags": {},
+        }
+        mult, cost = router.edge_cost_components(trail_edge, aggressive)
+        self.assertAlmostEqual(mult, router.MIN_EFFECTIVE_EDGE_MULTIPLIER, places=4)
+        self.assertAlmostEqual(cost, 100.0 * router.MIN_EFFECTIVE_EDGE_MULTIPLIER, places=4)
+        self.assertGreaterEqual(router.compute_min_edge_multiplier(aggressive), router.MIN_EFFECTIVE_EDGE_MULTIPLIER)
+        self.assertLessEqual(router.compute_min_edge_multiplier(aggressive), mult)
+
+    def test_crossings_do_not_inherit_offstreet_multiuse_discounts(self):
+        aggressive = {
+            **router.DEFAULT_WEIGHTS,
+            "separated_path": 0.1,
+            "offstreet_multiuse": 0.1,
+            "crossing_safe": 1.0,
+            "crossing_unsafe": 6.0,
+        }
+        safe_trail_crossing = {
+            "length": 15.0,
+            "type": "crossing_safe",
+            "way_id": 999,
+            "bikestress": "Low",
+            "offstreet_type": "Multi-Use Path",
+            "tags": {},
+        }
+        unsafe_trail_crossing = {
+            "length": 15.0,
+            "type": "crossing_unsafe",
+            "way_id": 999,
+            "bikestress": "Low",
+            "offstreet_type": "Multi-Use Path",
+            "tags": {},
+        }
+        safe_mult, safe_cost = router.edge_cost_components(safe_trail_crossing, aggressive)
+        unsafe_mult, unsafe_cost = router.edge_cost_components(unsafe_trail_crossing, aggressive)
+        self.assertAlmostEqual(safe_mult, 1.0, places=4)
+        self.assertAlmostEqual(safe_cost, 15.0, places=4)
+        self.assertAlmostEqual(unsafe_mult, 6.0, places=4)
+        self.assertAlmostEqual(unsafe_cost, (15.0 + 100.0) * 6.0, places=4)
+
+    def test_divided_arterial_crossing_avoids_double_signal_wait(self):
+        undivided = {
+            "length": 15.0,
+            "type": "crossing_safe",
+            "way_id": None,
+            "divided_arterial_crossing": False,
+            "tags": {},
+        }
+        divided_half = {
+            "length": 15.0,
+            "type": "crossing_safe",
+            "way_id": None,
+            "divided_arterial_crossing": True,
+            "tags": {},
+        }
+        _, undivided_cost = router.edge_cost_components(undivided, router.DEFAULT_WEIGHTS)
+        _, half_cost = router.edge_cost_components(divided_half, router.DEFAULT_WEIGHTS)
+        # Crossing two one-way carriageways totals 2*15m + 1x ARTERIAL_SIGNAL_WAIT_METERS
+        # instead of double-counting 2x ARTERIAL_SIGNAL_WAIT_METERS.
+        self.assertAlmostEqual(undivided_cost, 15.0 + router.ARTERIAL_SIGNAL_WAIT_METERS, places=2)
+        self.assertAlmostEqual(half_cost, 15.0 + router.ARTERIAL_SIGNAL_WAIT_METERS * 0.5, places=2)
+        self.assertAlmostEqual(2.0 * half_cost, 30.0 + router.ARTERIAL_SIGNAL_WAIT_METERS, places=2)
+
+    def test_direct_north_sheridan_crossing_beats_southern_trail_boomerang(self):
+        # Synthetic topology mirroring Broomfield west of Sheridan -> Broadlands East Park:
+        # 1) Direct north/east route on quiet residential streets + signalized divided Sheridan crossing (~5.2 km)
+        # 2) Long southern off-street trail boomerang (~13.2 km)
+        graph = nx.DiGraph()
+        graph.add_node("start", lat=39.9315, lon=-105.0615)
+        graph.add_node("north_west", lat=39.9362, lon=-105.0531)
+        graph.add_node("north_mid", lat=39.9362, lon=-105.0529)
+        graph.add_node("north_east", lat=39.9362, lon=-105.0527)
+        graph.add_node("south_loop", lat=39.9151, lon=-105.0264)
+        graph.add_node("dest", lat=39.9546, lon=-105.0255)
+
+        def add_bi(u, v, **attrs):
+            graph.add_edge(u, v, **attrs)
+            graph.add_edge(v, u, **attrs)
+
+        # Direct northern route: residential feeder -> divided Sheridan signal crossing -> trail/residential to dest
+        add_bi("start", "north_west", length=950.0, type="residential", name="East 13th Avenue", bikestress="Low", is_major=False, tags={})
+        add_bi("north_west", "north_mid", length=15.0, type="crossing_safe", name="Sheridan Boulevard Crossing", way_id=None, divided_arterial_crossing=True, tags={})
+        add_bi("north_mid", "north_east", length=15.0, type="crossing_safe", name="Sheridan Boulevard Crossing", way_id=None, divided_arterial_crossing=True, tags={})
+        add_bi("north_east", "dest", length=4200.0, type="residential", name="Broomfield County Commons Drive", bikestress="Low", is_major=False, tags={})
+
+        # Long southern boomerang loop entirely on Multi-Use Path (~13.2 km)
+        add_bi("start", "south_loop", length=6400.0, type="separated_path", name="Highland Park", bikestress="Low", offstreet_type="Multi-Use Path", is_major=False, tags={})
+        add_bi("south_loop", "dest", length=6800.0, type="separated_path", name="Big Dry Creek Trail", bikestress="Low", offstreet_type="Multi-Use Path", is_major=False, tags={})
+
+        router.region_graphs.register_node_index(graph)
+        for region_id in [router.UNIFIED_GRAPH_ID, "broomfield"]:
+            router.graphs_by_region[region_id] = graph
+            router.graph_build_statuses[region_id] = {**router.get_default_build_status(), "state": "ready"}
+
+        for custom_weights in [
+            router.DEFAULT_WEIGHTS,
+            {**router.DEFAULT_WEIGHTS, "separated_path": 0.1},
+            {**router.DEFAULT_WEIGHTS, "separated_path": 0.2, "offstreet_multiuse": 0.3},
+        ]:
+            response = self.route(
+                (39.9315, -105.0615),
+                (39.9546, -105.0255),
+                "broomfield",
+                weights=custom_weights,
+            )
+            self.assertEqual(response.status_code, 200)
+            body = response.get_json()
+            self.assertLess(body["total_length_meters"], 6500.0)
+            seg_names = [s["name"] for s in body["segments"]]
+            self.assertIn("Sheridan Boulevard Crossing", seg_names)
+            self.assertNotIn("Big Dry Creek Trail", seg_names)
+
 
 if __name__ == "__main__":
     unittest.main()
