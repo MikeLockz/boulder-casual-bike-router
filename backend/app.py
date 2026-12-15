@@ -34,6 +34,7 @@ from graph_cache import (
     UNIFIED_GRAPH_CONFIG,
     UNIFIED_SERVICE_BBOX,
     DEFAULT_WEIGHTS,
+    DEFAULT_BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS,
     get_source_hashes,
     iter_configured_source_files,
     load_graph_bundle,
@@ -42,6 +43,14 @@ from graph_cache import (
 
 DEFAULT_REGION_ID = "boulder"
 VALID_REGION_IDS = set(REGIONS.keys()) | {UNIFIED_GRAPH_ID}
+PERSISTED_NAVIGATION_REGIONS = {"boulder", "broomfield", UNIFIED_GRAPH_ID}
+
+
+def normalize_persisted_region(region_id):
+    """Map named Front Range map bookmarks to PocketBase-allowed navigation_routes.region values."""
+    if region_id in PERSISTED_NAVIGATION_REGIONS:
+        return region_id
+    return UNIFIED_GRAPH_ID
 
 
 def get_region_config(region_id):
@@ -1832,34 +1841,89 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
 
     mark_graph_build_ready(region_id, G_connected)
 
+BIKE_ROUTE_COORDINATE_PRECISION = 5
+
+
 def get_bike_route_simplification_tolerance_meters():
     """Read display-layer simplification tolerance in meters. Zero disables simplification."""
-    raw_value = os.environ.get("BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS", "0")
+    raw_value = os.environ.get(
+        "BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS",
+        DEFAULT_BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS,
+    )
     try:
         return max(0.0, float(raw_value))
     except (TypeError, ValueError):
-        print(f"Invalid BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS={raw_value!r}; using 0.")
-        return 0.0
+        fallback = float(DEFAULT_BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS)
+        print(f"Invalid BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS={raw_value!r}; using {fallback}.")
+        return fallback
 
 
 BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS = get_bike_route_simplification_tolerance_meters()
 
 
-def simplify_bike_route_line(coordinates, tolerance_meters=BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS):
-    """Thin display-only GeoJSON coordinates while preserving endpoints."""
-    if tolerance_meters <= 0 or len(coordinates) <= 2:
-        return coordinates
+def _point_to_segment_distance_meters(point, start, end, cos_lat):
+    """Fast local equirectangular perpendicular distance in meters for display simplification."""
+    px, py = point[0] * cos_lat * 111320.0, point[1] * 111320.0
+    ax, ay = start[0] * cos_lat * 111320.0, start[1] * 111320.0
+    bx, by = end[0] * cos_lat * 111320.0, end[1] * 111320.0
+    dx, dy = bx - ax, by - ay
+    if dx == 0.0 and dy == 0.0:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 
-    simplified = [coordinates[0]]
-    last_kept = coordinates[0]
-    for coordinate in coordinates[1:-1]:
-        if haversine_distance((last_kept[1], last_kept[0]), (coordinate[1], coordinate[0])) >= tolerance_meters:
-            simplified.append(coordinate)
-            last_kept = coordinate
 
-    if simplified[-1] != coordinates[-1]:
-        simplified.append(coordinates[-1])
-    return simplified
+def _round_and_dedupe_coordinates(coordinates, precision=BIKE_ROUTE_COORDINATE_PRECISION):
+    """Round [lon, lat] display coordinates and drop consecutive duplicates while preserving endpoints."""
+    if not coordinates:
+        return []
+    rounded = []
+    for coord in coordinates:
+        pt = [round(float(coord[0]), precision), round(float(coord[1]), precision)]
+        if not rounded or rounded[-1] != pt:
+            rounded.append(pt)
+    if len(rounded) == 1 and len(coordinates) >= 2:
+        end_pt = [round(float(coordinates[-1][0]), precision), round(float(coordinates[-1][1]), precision)]
+        rounded.append(end_pt)
+    return rounded
+
+
+def simplify_bike_route_line(
+    coordinates,
+    tolerance_meters=BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS,
+    precision=BIKE_ROUTE_COORDINATE_PRECISION,
+):
+    """Simplify and round display-only GeoJSON coordinates with iterative Douglas-Peucker."""
+    if not coordinates:
+        return []
+
+    working = coordinates
+    if tolerance_meters > 0 and len(coordinates) > 2:
+        cos_lat = math.cos(math.radians(float(coordinates[0][1])))
+        keep = [False] * len(coordinates)
+        keep[0] = True
+        keep[-1] = True
+        stack = [(0, len(coordinates) - 1)]
+        while stack:
+            start_idx, end_idx = stack.pop()
+            max_dist = -1.0
+            split_idx = -1
+            start_pt = coordinates[start_idx]
+            end_pt = coordinates[end_idx]
+            for idx in range(start_idx + 1, end_idx):
+                dist = _point_to_segment_distance_meters(coordinates[idx], start_pt, end_pt, cos_lat)
+                if dist > max_dist:
+                    max_dist = dist
+                    split_idx = idx
+            if max_dist > tolerance_meters and split_idx != -1:
+                keep[split_idx] = True
+                stack.append((start_idx, split_idx))
+                stack.append((split_idx, end_idx))
+        working = [coord for coord, kept in zip(coordinates, keep) if kept]
+
+    if precision is not None:
+        return _round_and_dedupe_coordinates(working, precision=precision)
+    return working
 
 
 BIKE_ROUTE_DISPLAY_CATEGORIES = {
@@ -2824,12 +2888,13 @@ def get_config():
             r_id: {
                 "id": r_id,
                 "name": config["name"],
+                "display_order": config.get("display_order", idx),
                 "bbox": config["bbox"],
                 "center": config["center"],
                 "default_zoom": config["default_zoom"],
                 "capabilities": config["capabilities"],
             }
-            for r_id, config in REGIONS.items()
+            for idx, (r_id, config) in enumerate(REGIONS.items())
         }
     }
     try:
@@ -3032,6 +3097,9 @@ def get_playgrounds():
     except Exception:
         return jsonify([]), 200
 
+_bike_routes_json_cache = {}
+
+
 @app.route("/api/bike-routes", methods=["GET"])
 def get_bike_routes():
     """API endpoint to get the compiled, lightweight official bike routes GeoJSON for the unified network."""
@@ -3042,12 +3110,20 @@ def get_bike_routes():
 
     if detail == "full":
         target = UNIFIED_GRAPH_ID if UNIFIED_GRAPH_ID in bike_routes_geojson_by_region else region_id
-        return jsonify(build_bike_routes_geojson(target, simplify=False, store=False))
+        payload = json.dumps(build_bike_routes_geojson(target, simplify=False, store=False), separators=(",", ":"))
+        return Response(payload, mimetype="application/json")
 
     geojson = bike_routes_geojson_by_region.get(region_id) or bike_routes_geojson_by_region.get(UNIFIED_GRAPH_ID)
     if geojson is None:
         return jsonify({"type": "FeatureCollection", "features": []})
-    return jsonify(geojson)
+
+    cache_key = id(geojson)
+    cached_payload = _bike_routes_json_cache.get(cache_key)
+    if cached_payload is None:
+        cached_payload = json.dumps(geojson, separators=(",", ":"))
+        _bike_routes_json_cache.clear()
+        _bike_routes_json_cache[cache_key] = cached_payload
+    return Response(cached_payload, mimetype="application/json")
 
 # Simple CORS support for development
 @app.after_request
@@ -3347,6 +3423,136 @@ def place_match_score(record, query, ref_coord=None):
     score += min(len(name), 80) / 100.0
     return score
 
+FRONT_RANGE_LOCALITY_ZONES = (
+    ("Niwot", (40.088, -105.200, 40.105, -105.125)),
+    ("Gunbarrel", (40.050, -105.215, 40.088, -105.155)),
+    ("Boulder", (39.955, -105.300, 40.105, -105.185)),
+    ("Superior", (39.905, -105.195, 39.962, -105.138)),
+    ("Louisville", (39.960, -105.178, 40.015, -105.114)),
+    ("Lafayette", (39.960, -105.114, 40.025, -105.055)),
+    ("Erie", (40.025, -105.125, 40.105, -104.980)),
+    ("Erie", (40.015, -105.055, 40.025, -104.980)),
+    ("Broomfield", (39.914, -105.138, 39.960, -104.980)),
+    ("Broomfield", (39.900, -105.138, 39.914, -105.080)),
+    ("Broomfield", (39.960, -105.055, 40.015, -104.980)),
+    ("Northglenn", (39.878, -105.015, 39.914, -104.980)),
+    ("Thornton", (39.850, -105.015, 39.878, -104.980)),
+    ("Arvada", (39.850, -105.195, 39.875, -105.125)),
+    ("Westminster", (39.850, -105.140, 39.914, -105.015)),
+)
+
+FRONT_RANGE_LOCALITY_CENTERS = (
+    ("Boulder", (40.0150, -105.2705)),
+    ("Gunbarrel", (40.0680, -105.1850)),
+    ("Niwot", (40.1000, -105.1700)),
+    ("Superior", (39.9460, -105.1620)),
+    ("Louisville", (39.9778, -105.1319)),
+    ("Lafayette", (39.9936, -105.0897)),
+    ("Erie", (40.0503, -105.0500)),
+    ("Broomfield", (39.9205, -105.0867)),
+    ("Westminster", (39.8850, -105.0550)),
+    ("Northglenn", (39.8955, -104.9872)),
+    ("Thornton", (39.8680, -104.9719)),
+    ("Arvada", (39.8550, -105.1600)),
+)
+
+
+def format_place_type_label(place_type):
+    raw = str(place_type or "place").strip().replace("_", " ")
+    if not raw:
+        return "Place"
+    return " ".join(word.capitalize() for word in raw.split())
+
+
+def infer_front_range_city(lat, lon, tags=None):
+    """Return a readable Front Range town/city label for a place coordinate."""
+    if isinstance(tags, dict):
+        addr_city = str(tags.get("addr:city") or "").strip()
+        if addr_city:
+            return addr_city
+    try:
+        lat = float(lat)
+        lon = float(lon)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(lat) or not math.isfinite(lon):
+        return None
+    if not is_within_unified_service_bbox(lat, lon):
+        return None
+    for city_name, (south, west, north, east) in FRONT_RANGE_LOCALITY_ZONES:
+        if south <= lat <= north and west <= lon <= east:
+            return city_name
+    nearest_city = min(
+        FRONT_RANGE_LOCALITY_CENTERS,
+        key=lambda item: haversine_distance((lat, lon), item[1]),
+    )[0]
+    return nearest_city
+
+
+def _extract_tags_dict(record):
+    tags = record.get("tags")
+    if isinstance(tags, dict):
+        return tags
+    return None
+
+
+def _build_place_subtitle(place_type, city):
+    type_label = format_place_type_label(place_type)
+    if city:
+        return f"{type_label} · {city}"
+    return type_label
+
+
+def _merge_cluster_tags(cluster, record):
+    tags = _extract_tags_dict(record)
+    if tags and tags.get("addr:city") and not (cluster.get("tags") or {}).get("addr:city"):
+        cluster["tags"] = tags
+
+
+def _cluster_to_autocomplete_item(item):
+    count = item["count"]
+    avg_lat = item["lat_total"] / count
+    avg_lng = item["lng_total"] / count
+    city = infer_front_range_city(avg_lat, avg_lng, tags=item.get("tags"))
+    return {
+        "id": item["id"],
+        "name": item["name"],
+        "type": item["type"],
+        "lat": avg_lat,
+        "lng": avg_lng,
+        "source": item["source"],
+        "match_count": count,
+        "city": city,
+        "subtitle": _build_place_subtitle(item["type"], city),
+    }
+
+
+def _create_place_cluster(record, name, lat, lng, score):
+    return {
+        "id": record.get("id"),
+        "name": name,
+        "type": record.get("type") or "place",
+        "lat_total": lat,
+        "lng_total": lng,
+        "count": 1,
+        "source": record.get("source") or "osm",
+        "score": score,
+        "tags": _extract_tags_dict(record),
+    }
+
+
+def _update_place_cluster(cluster, record, lat, lng, score):
+    cluster["lat_total"] += lat
+    cluster["lng_total"] += lng
+    cluster["count"] += 1
+    _merge_cluster_tags(cluster, record)
+    if score < cluster["score"]:
+        cluster["id"] = record.get("id")
+        cluster["type"] = record.get("type") or cluster["type"]
+        cluster["source"] = record.get("source") or cluster["source"]
+        cluster["score"] = score
+
+
 def aggregate_place_records(records, query, limit, ref_coord=None):
     clusters_by_name = {}
     for record in records:
@@ -3376,40 +3582,16 @@ def aggregate_place_records(records, query, limit, ref_coord=None):
                 break
 
         if matched_cluster is None:
-            clusters.append({
-                "id": record.get("id"),
-                "name": name,
-                "type": record.get("type") or "place",
-                "lat_total": lat,
-                "lng_total": lng,
-                "count": 1,
-                "source": record.get("source") or "osm",
-                "score": score,
-            })
+            clusters.append(_create_place_cluster(record, name, lat, lng, score))
             continue
 
-        matched_cluster["lat_total"] += lat
-        matched_cluster["lng_total"] += lng
-        matched_cluster["count"] += 1
-        if score < matched_cluster["score"]:
-            matched_cluster["id"] = record.get("id")
-            matched_cluster["type"] = record.get("type") or matched_cluster["type"]
-            matched_cluster["source"] = record.get("source") or matched_cluster["source"]
-            matched_cluster["score"] = score
+        _update_place_cluster(matched_cluster, record, lat, lng, score)
 
-    results = []
-    for clusters in clusters_by_name.values():
-        for item in clusters:
-            count = item["count"]
-            results.append({
-                "id": item["id"],
-                "name": item["name"],
-                "type": item["type"],
-                "lat": item["lat_total"] / count,
-                "lng": item["lng_total"] / count,
-                "source": item["source"],
-                "match_count": count,
-            })
+    results = [
+        _cluster_to_autocomplete_item(item)
+        for clusters in clusters_by_name.values()
+        for item in clusters
+    ]
 
     results.sort(key=lambda item: (
         place_match_score(item, query, ref_coord=ref_coord),
@@ -4100,7 +4282,7 @@ def nav_start():
         return region_error(code, message, **details)
     
     pb_payload = {
-        "region": region_id,
+        "region": normalize_persisted_region(region_id),
         "user": user_id,
         "guest_owner_hash": guest_owner_hash,
         "display_name": data.get("display_name"),
@@ -4701,7 +4883,9 @@ def nav_sync():
             continue
 
         pb_payload = {
-            "region": r.get("region") or find_region_for_coordinate(r.get("start_lat"), r.get("start_lon")),
+            "region": normalize_persisted_region(
+                r.get("region") or find_region_for_coordinate(r.get("start_lat"), r.get("start_lon"))
+            ),
             "user": user_id,
             "guest_owner_hash": None,
             "display_name": r.get("display_name"),

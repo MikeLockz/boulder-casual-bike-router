@@ -38,10 +38,11 @@ def main():
         try:
             run(compose+['config','-q'])
             run(compose+['up','-d','--no-build','--wait','--wait-timeout','420'],450)
-            for region in ['boulder','broomfield']:
+            for region in ['front_range','boulder','broomfield']:
                 run(compose+['exec','-T','boulder-frontend','wget','-q','-O','/dev/null','http://127.0.0.1:8080/api/health?region='+region])
             frontend=subprocess.check_output(compose+['ps','-q','boulder-frontend'],text=True).strip()
             address=json.loads(subprocess.check_output(['docker','inspect',frontend]))[0]['NetworkSettings']['Networks']['lockdev-apps-ingress']['IPAddress']
+            run(['python3','tools/test_corridor_routes.py','--api-base','http://'+address+':8080/api'],180)
             def status(path):
                 try:
                     with urllib.request.urlopen('http://'+address+':8080'+path,timeout=5) as response:

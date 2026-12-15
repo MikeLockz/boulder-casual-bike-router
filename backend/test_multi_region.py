@@ -433,6 +433,71 @@ class MultiRegionContractTests(unittest.TestCase):
         with patch("sync_gis_data.request_json", return_value={"type": "FeatureCollection", "features": []}):
             self.assertEqual(sync_gis_data.fetch_arcgis_geojson_pages("https://example.invalid/query"), [])
 
+    def test_front_range_city_inference_and_autocomplete_subtitles(self):
+        self.assertEqual(router.infer_front_range_city(40.0150, -105.2705), "Boulder")
+        self.assertEqual(router.infer_front_range_city(39.9191, -105.0692), "Broomfield")
+        self.assertEqual(router.infer_front_range_city(39.9712, -105.1309), "Louisville")
+        self.assertEqual(router.infer_front_range_city(39.9933, -105.1133), "Lafayette")
+        self.assertEqual(router.infer_front_range_city(39.9460, -105.1620), "Superior")
+        self.assertEqual(router.infer_front_range_city(40.0503, -105.0500), "Erie")
+        self.assertEqual(router.infer_front_range_city(39.8850, -105.0720), "Westminster")
+        self.assertEqual(router.infer_front_range_city(40.0744, -105.2013), "Gunbarrel")
+        self.assertEqual(router.infer_front_range_city(40.0950, -105.1700), "Niwot")
+        self.assertEqual(router.infer_front_range_city(39.9191, -105.0692, tags={"addr:city": "Custom Town"}), "Custom Town")
+        self.assertIsNone(router.infer_front_range_city(0.0, 0.0))
+
+        records = [
+            {"id": "br1", "name": "Community Park", "type": "park", "lat": 39.9191, "lng": -105.0692, "source": "osm"},
+            {"id": "lv1", "name": "Community Park", "type": "park", "lat": 39.9712, "lng": -105.1309, "source": "osm"},
+        ]
+        ranked = router.aggregate_place_records(records, "community park", 5, ref_coord=(39.92, -105.07))
+        self.assertEqual(len(ranked), 2)
+        self.assertEqual(ranked[0]["city"], "Broomfield")
+        self.assertEqual(ranked[0]["subtitle"], "Park · Broomfield")
+        self.assertEqual(ranked[1]["city"], "Louisville")
+        self.assertEqual(ranked[1]["subtitle"], "Park · Louisville")
+
+    def test_corridor_bookmarks_in_config_and_persisted_region_normalization(self):
+        response = self.client.get("/api/config")
+        self.assertEqual(response.status_code, 200)
+        regions = response.get_json()["regions"]
+        expected_order = ["boulder", "broomfield", "louisville_lafayette", "superior", "erie", "westminster"]
+        for idx, region_id in enumerate(expected_order):
+            self.assertIn(region_id, regions)
+            self.assertEqual(regions[region_id]["display_order"], idx)
+
+        self.assertEqual(router.normalize_persisted_region("boulder"), "boulder")
+        self.assertEqual(router.normalize_persisted_region("broomfield"), "broomfield")
+        self.assertEqual(router.normalize_persisted_region("front_range"), "front_range")
+        for bookmark in ["louisville_lafayette", "superior", "erie", "westminster", None]:
+            self.assertEqual(router.normalize_persisted_region(bookmark), router.UNIFIED_GRAPH_ID)
+
+    def test_simplify_bike_route_line_douglas_peucker_and_rounding(self):
+        # Collinear interior points should drop under 5m DP, sharp corner should stay, coords rounded to 5dp
+        line = [
+            [-105.2400012345, 40.0150012345],
+            [-105.2395012345, 40.0150012345],
+            [-105.2390012345, 40.0150012345],  # sharp corner
+            [-105.2390012345, 40.0155012345],
+            [-105.2390012345, 40.0160012345],
+        ]
+        simplified = router.simplify_bike_route_line(line, tolerance_meters=5.0, precision=5)
+        self.assertEqual(
+            simplified,
+            [
+                [-105.24, 40.015],
+                [-105.239, 40.015],
+                [-105.239, 40.016],
+            ],
+        )
+        # Disabling tolerance still rounds & dedupes consecutive identical points
+        rounded_only = router.simplify_bike_route_line(
+            [[-105.240001, 40.015001], [-105.240002, 40.015002], [-105.239, 40.016]],
+            tolerance_meters=0.0,
+            precision=5,
+        )
+        self.assertEqual(rounded_only, [[-105.24, 40.015], [-105.239, 40.016]])
+
 
 if __name__ == "__main__":
     unittest.main()

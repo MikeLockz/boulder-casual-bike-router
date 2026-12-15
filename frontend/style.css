@@ -2101,7 +2101,7 @@ input[type="range"]::-webkit-slider-thumb:hover {
 .route-place-meta {
     color: var(--text-secondary);
     font-size: 11px;
-    text-transform: capitalize;
+    white-space: nowrap;
 }
 
 .route-planner-actions {

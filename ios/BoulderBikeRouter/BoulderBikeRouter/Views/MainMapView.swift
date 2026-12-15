@@ -380,9 +380,17 @@ struct MainMapView: View {
         guard let region = viewModel.routingRegions.first(where: { $0.id == viewModel.activeRegionId }),
               region.center.count == 2 else { return }
         hasCenteredInitialLocation = true
+        let spanDelta: Double
+        if region.bbox.count == 4 {
+            let latSpan = abs(region.bbox[2] - region.bbox[0])
+            let lonSpan = abs(region.bbox[3] - region.bbox[1])
+            spanDelta = max(0.04, min(0.14, max(latSpan, lonSpan) * 1.15))
+        } else {
+            spanDelta = 0.12
+        }
         centerMap(
             on: CLLocationCoordinate2D(latitude: region.center[0], longitude: region.center[1]),
-            spanDelta: 0.12
+            spanDelta: spanDelta
         )
     }
 
@@ -619,6 +627,7 @@ struct MainMapView: View {
                                 .font(.caption2)
                             Text(viewModel.routingRegions.first(where: { $0.id == viewModel.activeRegionId })?.name ?? "Area")
                                 .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 9, weight: .semibold))
                         }
@@ -870,7 +879,7 @@ struct MainMapView: View {
                                             .foregroundColor(.onSurface)
                                             .lineLimit(1)
 
-                                        Text(suggestion.type.replacingOccurrences(of: "_", with: " ").prefix(1).uppercased() + suggestion.type.replacingOccurrences(of: "_", with: " ").dropFirst())
+                                        Text(suggestion.formattedSubtitle)
                                             .font(.system(size: 11))
                                             .foregroundColor(.onSurfaceVariant)
                                             .lineLimit(1)
