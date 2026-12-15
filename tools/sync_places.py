@@ -32,6 +32,9 @@ PLACE_TAG_KEYS = (
     "public_transport",
     "place",
 )
+PLACE_METADATA_TAG_KEYS = (
+    "addr:city",
+)
 ALLOWED_PLACE_TYPES = {
     "bar",
     "bench",
@@ -209,6 +212,12 @@ def element_payload(element):
     if lat is None or lng is None:
         return None
 
+    serialized_tags = {key: tags[key] for key in PLACE_TAG_KEYS if key in tags}
+    for key in PLACE_METADATA_TAG_KEYS:
+        value = str(tags.get(key) or "").strip()
+        if value:
+            serialized_tags[key] = value
+
     return {
         "osm_type": str(element.get("type")),
         "osm_id": str(element.get("id")),
@@ -218,7 +227,7 @@ def element_payload(element):
         "lat": float(lat),
         "lng": float(lng),
         "source": "osm",
-        "tags": {key: tags[key] for key in PLACE_TAG_KEYS if key in tags},
+        "tags": serialized_tags,
     }
 
 

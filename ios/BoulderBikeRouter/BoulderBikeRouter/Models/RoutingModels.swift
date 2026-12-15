@@ -259,10 +259,12 @@ struct RoutingRegion: Codable, Identifiable, Hashable {
     let center: [Double]
     let defaultZoom: Int
     let capabilities: RoutingRegionCapabilities
+    let displayOrder: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, name, bbox, center, capabilities
         case defaultZoom = "default_zoom"
+        case displayOrder = "display_order"
     }
 
     init(
@@ -271,7 +273,8 @@ struct RoutingRegion: Codable, Identifiable, Hashable {
         bbox: [Double],
         center: [Double],
         defaultZoom: Int,
-        capabilities: RoutingRegionCapabilities
+        capabilities: RoutingRegionCapabilities,
+        displayOrder: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -279,6 +282,7 @@ struct RoutingRegion: Codable, Identifiable, Hashable {
         self.center = center
         self.defaultZoom = defaultZoom
         self.capabilities = capabilities
+        self.displayOrder = displayOrder
     }
 
     init(from decoder: Decoder) throws {
@@ -291,6 +295,7 @@ struct RoutingRegion: Codable, Identifiable, Hashable {
         defaultZoom = try container.decodeIfPresent(Int.self, forKey: .defaultZoom) ?? 13
         capabilities = try container.decodeIfPresent(RoutingRegionCapabilities.self, forKey: .capabilities)
             ?? RoutingRegionCapabilities(playgrounds: false, officialRoutes: true)
+        displayOrder = try container.decodeIfPresent(Int.self, forKey: .displayOrder)
     }
 
     private static func center(of bbox: [Double]) -> [Double] {
@@ -340,7 +345,8 @@ struct BackendConfig: Codable {
                 bbox: region.bbox,
                 center: region.center,
                 defaultZoom: region.defaultZoom,
-                capabilities: capabilities
+                capabilities: capabilities,
+                displayOrder: region.displayOrder
             )
             return (regionKey, normalizedRegion)
         })
@@ -360,9 +366,27 @@ struct PlaceSuggestion: Codable, Identifiable, Hashable {
     let lat: Double
     let lng: Double
     let source: String?
+    let city: String?
+    let subtitle: String?
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: lat, longitude: lng)
+    }
+
+    var formattedSubtitle: String {
+        if let subtitle, !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return subtitle
+        }
+        let formattedType = type
+            .replacingOccurrences(of: "_", with: " ")
+            .split(separator: " ")
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            .joined(separator: " ")
+        let typeLabel = formattedType.isEmpty ? "Place" : formattedType
+        if let city, !city.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "\(typeLabel) · \(city)"
+        }
+        return typeLabel
     }
 }
 

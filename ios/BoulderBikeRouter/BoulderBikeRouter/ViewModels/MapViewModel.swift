@@ -205,7 +205,14 @@ class MapViewModel {
             let config = try await apiService.fetchConfig()
             
             await MainActor.run {
-                self.routingRegions = config.regions.values.sorted { $0.name < $1.name }
+                self.routingRegions = config.regions.values.sorted {
+                    let lhsOrder = $0.displayOrder ?? Int.max
+                    let rhsOrder = $1.displayOrder ?? Int.max
+                    if lhsOrder != rhsOrder {
+                        return lhsOrder < rhsOrder
+                    }
+                    return $0.name < $1.name
+                }
                 self.defaultRegionId = config.defaultRegion
                 self.unifiedRoutingEnabled = config.unifiedRouting
                 self.unifiedGraphId = config.graphId ?? "front_range"
@@ -1216,7 +1223,8 @@ class MapViewModel {
                 bbox: [39.96, -105.30, 40.09, -105.18],
                 center: [40.015, -105.24],
                 defaultZoom: 13,
-                capabilities: RoutingRegionCapabilities(playgrounds: true, officialRoutes: true)
+                capabilities: RoutingRegionCapabilities(playgrounds: true, officialRoutes: true),
+                displayOrder: 0
             ),
             RoutingRegion(
                 id: "broomfield",
@@ -1224,7 +1232,44 @@ class MapViewModel {
                 bbox: [39.88, -105.17, 40.03, -104.98],
                 center: [39.94, -105.075],
                 defaultZoom: 13,
-                capabilities: RoutingRegionCapabilities(playgrounds: false, officialRoutes: true)
+                capabilities: RoutingRegionCapabilities(playgrounds: true, officialRoutes: true),
+                displayOrder: 1
+            ),
+            RoutingRegion(
+                id: "louisville_lafayette",
+                name: "Louisville & Lafayette",
+                bbox: [39.96, -105.17, 40.02, -105.07],
+                center: [39.985, -105.115],
+                defaultZoom: 13,
+                capabilities: RoutingRegionCapabilities(playgrounds: true, officialRoutes: true),
+                displayOrder: 2
+            ),
+            RoutingRegion(
+                id: "superior",
+                name: "Superior",
+                bbox: [39.915, -105.195, 39.962, -105.125],
+                center: [39.946, -105.162],
+                defaultZoom: 14,
+                capabilities: RoutingRegionCapabilities(playgrounds: true, officialRoutes: true),
+                displayOrder: 3
+            ),
+            RoutingRegion(
+                id: "erie",
+                name: "Erie",
+                bbox: [40.02, -105.095, 40.085, -104.995],
+                center: [40.050, -105.050],
+                defaultZoom: 13,
+                capabilities: RoutingRegionCapabilities(playgrounds: true, officialRoutes: true),
+                displayOrder: 4
+            ),
+            RoutingRegion(
+                id: "westminster",
+                name: "Westminster",
+                bbox: [39.85, -105.12, 39.91, -104.99],
+                center: [39.885, -105.055],
+                defaultZoom: 13,
+                capabilities: RoutingRegionCapabilities(playgrounds: true, officialRoutes: true),
+                displayOrder: 5
             )
         ]
         self.defaultRegionId = "boulder"

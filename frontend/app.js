@@ -406,11 +406,33 @@ function fallbackLocalRendering() {
     regionsConfig = {
         boulder: {
             name: "Boulder",
-            bbox: [39.914, -105.316, 40.094, -105.156]
+            display_order: 0,
+            bbox: [39.96, -105.30, 40.09, -105.18]
         },
         broomfield: {
             name: "Broomfield",
+            display_order: 1,
             bbox: [39.88, -105.17, 40.03, -104.98]
+        },
+        louisville_lafayette: {
+            name: "Louisville & Lafayette",
+            display_order: 2,
+            bbox: [39.96, -105.17, 40.02, -105.07]
+        },
+        superior: {
+            name: "Superior",
+            display_order: 3,
+            bbox: [39.915, -105.195, 39.962, -105.125]
+        },
+        erie: {
+            name: "Erie",
+            display_order: 4,
+            bbox: [40.02, -105.095, 40.085, -104.995]
+        },
+        westminster: {
+            name: "Westminster",
+            display_order: 5,
+            bbox: [39.85, -105.12, 39.91, -104.99]
         }
     };
     defaultRegionId = "boulder";
@@ -621,8 +643,10 @@ function renderAutocompleteSuggestions(target, places, query = "") {
         name.textContent = place.name;
         const meta = document.createElement("span");
         meta.className = "route-place-meta";
-        const rawType = place.type || "place";
-        meta.textContent = rawType.replace(/_/g, " ").replace(/^\w/, c => c.toUpperCase());
+        const rawType = String(place.type || "place")
+            .replace(/_/g, " ")
+            .replace(/\b\w/g, c => c.toUpperCase());
+        meta.textContent = place.subtitle || (place.city ? `${rawType} · ${place.city}` : rawType);
         button.append(name, meta);
         button.addEventListener("mousedown", (event) => {
             event.preventDefault();
@@ -2282,9 +2306,15 @@ function populateRegionSelector() {
         document.getElementById("header-region-select"),
     ].filter(Boolean);
     if (!selects.length) return;
+    const sortedRegions = Object.entries(regionsConfig).sort(([, a], [, b]) => {
+        const orderA = Number.isFinite(Number(a?.display_order)) ? Number(a.display_order) : 999;
+        const orderB = Number.isFinite(Number(b?.display_order)) ? Number(b.display_order) : 999;
+        if (orderA !== orderB) return orderA - orderB;
+        return String(a?.name || "").localeCompare(String(b?.name || ""));
+    });
     selects.forEach((select) => {
         select.innerHTML = "";
-        for (const [rId, config] of Object.entries(regionsConfig)) {
+        for (const [rId, config] of sortedRegions) {
             const opt = document.createElement("option");
             opt.value = rId;
             opt.textContent = config.name;

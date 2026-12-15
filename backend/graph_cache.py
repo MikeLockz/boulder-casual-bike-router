@@ -13,7 +13,8 @@ import networkx as nx
 GRAPH_CACHE_FORMAT_VERSION = 1
 
 # GRAPH_BUILD_VERSION should be bumped whenever the graph building or weighting logic in app.py changes.
-GRAPH_BUILD_VERSION = 13
+GRAPH_BUILD_VERSION = 14
+DEFAULT_BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS = "5.0"
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 GRAPH_CACHE_DIR = os.path.join(BACKEND_DIR, ".graph_cache")
@@ -66,6 +67,7 @@ UNIFIED_GRAPH_CONFIG = {
 REGIONS = {
     "boulder": {
         "name": "Boulder",
+        "display_order": 0,
         "bbox": (39.96, -105.30, 40.09, -105.18),
         "center": (40.015, -105.24),
         "default_zoom": 13,
@@ -81,6 +83,7 @@ REGIONS = {
     },
     "broomfield": {
         "name": "Broomfield",
+        "display_order": 1,
         "bbox": (39.88, -105.17, 40.03, -104.98),
         "center": (39.94, -105.075),
         "default_zoom": 13,
@@ -93,7 +96,43 @@ REGIONS = {
         "playground_url": None,
         "stress_url": None,
         "offstreet_url": "https://services1.arcgis.com/vXSRPZbyyOmH9pek/arcgis/rest/services/Trails/FeatureServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson",
-    }
+    },
+    "louisville_lafayette": {
+        "name": "Louisville & Lafayette",
+        "display_order": 2,
+        "bbox": (39.96, -105.17, 40.02, -105.07),
+        "center": (39.985, -105.115),
+        "default_zoom": 13,
+        "capabilities": {"playgrounds": True, "official_routes": True},
+        "build_priority": 2,
+    },
+    "superior": {
+        "name": "Superior",
+        "display_order": 3,
+        "bbox": (39.915, -105.195, 39.962, -105.125),
+        "center": (39.946, -105.162),
+        "default_zoom": 14,
+        "capabilities": {"playgrounds": True, "official_routes": True},
+        "build_priority": 3,
+    },
+    "erie": {
+        "name": "Erie",
+        "display_order": 4,
+        "bbox": (40.02, -105.095, 40.085, -104.995),
+        "center": (40.050, -105.050),
+        "default_zoom": 13,
+        "capabilities": {"playgrounds": True, "official_routes": True},
+        "build_priority": 4,
+    },
+    "westminster": {
+        "name": "Westminster",
+        "display_order": 5,
+        "bbox": (39.85, -105.12, 39.91, -104.99),
+        "center": (39.885, -105.055),
+        "default_zoom": 13,
+        "capabilities": {"playgrounds": True, "official_routes": True},
+        "build_priority": 5,
+    },
 }
 
 DEFAULT_WEIGHTS = {
@@ -141,7 +180,10 @@ def make_config_fingerprint(region_id, region_config, weights):
         "name": region_config.get("name"),
         "bbox": region_config.get("bbox"),
         "capabilities": region_config.get("capabilities"),
-        "bike_route_simplification_tolerance_meters": os.environ.get("BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS", "0"),
+        "bike_route_simplification_tolerance_meters": os.environ.get(
+            "BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS",
+            DEFAULT_BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS,
+        ),
     }
     payload = {
         "region_id": region_id,
