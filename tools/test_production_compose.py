@@ -18,20 +18,20 @@ def main():
     # Never initialize or replace data on a real host or a reused developer VM.
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise SystemExit('Disposable GitHub-hosted runner required')
-    destination=Path('/srv/lockdev-apps/data/boulder')
+    destination=Path('/srv/lockdev-apps/data/colorado-bike-map')
     if destination.exists():
         raise SystemExit('Refusing an existing application data directory')
-    run(['sudo','install','-d','-m','700','/etc/lockdev-apps/boulder'])
+    run(['sudo','install','-d','-m','700','/etc/lockdev-apps/colorado-bike-map'])
     run(['sudo','install','-d','-m','755',str(destination)])
     run(['sudo','install','-d','-o','10001','-g','10001','-m','750',str(destination/'graphs')])
-    with tempfile.TemporaryDirectory(prefix='boulder-compose-check-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='colorado-bike-map-compose-check-') as temporary:
         root=Path(temporary)
-        (root/'oidc.json').write_text(json.dumps({'client_id':'boulder-lockdev','client_secret':'disposable-not-a-real-provider-credential-00000000'}))
-        run(['sudo','install','-m','600',str(root/'oidc.json'),'/etc/lockdev-apps/boulder/oidc.json'])
+        (root/'oidc.json').write_text(json.dumps({'client_id':'colorado-bike-map-lockdev','client_secret':'disposable-not-a-real-provider-credential-00000000'}))
+        run(['sudo','install','-m','600',str(root/'oidc.json'),'/etc/lockdev-apps/colorado-bike-map/oidc.json'])
         for component,file in [('backend','Dockerfile.production'),('frontend','Dockerfile.frontend'),('pocketbase','Dockerfile.pocketbase')]:
-            run(['docker','buildx','build','--load','-f',file,'-t','boulder-compose-check:'+component,'.'],300)
+            run(['docker','buildx','build','--load','-f',file,'-t','colorado-bike-map-compose-check:'+component,'.'],300)
         environment=root/'release.env'
-        environment.write_text('\n'.join('BOULDER_'+component.upper()+'_IMAGE=boulder-compose-check:'+component for component in ['backend','frontend','pocketbase'])+'\n')
+        environment.write_text('\n'.join('COLORADO_BIKE_MAP_'+component.upper()+'_IMAGE=colorado-bike-map-compose-check:'+component for component in ['backend','frontend','pocketbase'])+'\n')
         for network in ['lockdev-apps-ingress','lockdev-apps-metrics']:
             run(['docker','network','create','--internal',network])
         compose=['docker','compose','--env-file',str(environment),'-f','compose.production.yml']
@@ -39,8 +39,8 @@ def main():
             run(compose+['config','-q'])
             run(compose+['up','-d','--no-build','--wait','--wait-timeout','420'],450)
             for region in ['front_range','boulder','broomfield']:
-                run(compose+['exec','-T','boulder-frontend','wget','-q','-O','/dev/null','http://127.0.0.1:8080/api/health?region='+region])
-            frontend=subprocess.check_output(compose+['ps','-q','boulder-frontend'],text=True).strip()
+                run(compose+['exec','-T','colorado-bike-map-frontend','wget','-q','-O','/dev/null','http://127.0.0.1:8080/api/health?region='+region])
+            frontend=subprocess.check_output(compose+['ps','-q','colorado-bike-map-frontend'],text=True).strip()
             address=json.loads(subprocess.check_output(['docker','inspect',frontend]))[0]['NetworkSettings']['Networks']['lockdev-apps-ingress']['IPAddress']
             run(['python3','tools/test_corridor_routes.py','--api-base','http://'+address+':8080/api'],180)
             def status(path):
@@ -50,7 +50,7 @@ def main():
                 except urllib.error.HTTPError as error:return error.code
             assert status('/pb/api/health')==200
             assert status('/pb/api/collections/users/auth-methods')==200
-            query="import sqlite3,json; db=sqlite3.connect('file:/srv/lockdev-apps/data/boulder/pocketbase/data.db?mode=ro',uri=True); print(json.dumps([r[0] for r in db.execute(\"select id from _collections where name in ('navigation_routes','navigation_ticks','place_search_events','route_analytics_events','_superusers')\")]))"
+            query="import sqlite3,json; db=sqlite3.connect('file:/srv/lockdev-apps/data/colorado-bike-map/pocketbase/data.db?mode=ro',uri=True); print(json.dumps([r[0] for r in db.execute(\"select id from _collections where name in ('navigation_routes','navigation_ticks','place_search_events','route_analytics_events','_superusers')\")]))"
             ids=json.loads(subprocess.check_output(['sudo','python3','-c',query]))
             for name in ['navigation_routes','navigation_ticks','place_search_events','route_analytics_events','_superusers',*ids]:
                 assert status('/pb/api/collections/'+name+'/records')==404, 'Direct data collection exposed: '+name

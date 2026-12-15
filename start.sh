@@ -4,7 +4,7 @@
 cd "$(dirname "$0")"
 
 echo "============================================="
-echo "   Starting Boulder Casual Bike Router       "
+echo "   Starting Colorado Bike Map                "
 echo "============================================="
 
 # Ensure Front Range OSM/GIS data bundle is present and verified

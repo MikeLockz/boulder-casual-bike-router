@@ -1,4 +1,4 @@
-// GPS Simulation Test Harness for Boulder Casual Bike Router
+// GPS Simulation Test Harness for Colorado Bike Map
 // Activated via ?sim=1 URL parameter. Inert otherwise.
 // Monkey-patches navigator.geolocation to feed simulated positions along the route.
 

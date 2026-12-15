@@ -1,5 +1,5 @@
 // Disposable integration fixture. Never copied into a production image.
-if ($os.getenv("BOULDER_TEST_FIXTURE") !== "1") throw new Error("Fixture-only hook refused");
+if ($os.getenv("COLORADO_BIKE_MAP_TEST_FIXTURE") !== "1") throw new Error("Fixture-only hook refused");
 onBootstrap((e) => {
     e.next();
     const collection = e.app.findCollectionByNameOrId("users");

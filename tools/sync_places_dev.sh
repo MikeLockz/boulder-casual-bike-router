@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 
 REGION="${1:-front_range}"
 PB_URL="http://localhost:8090"
-PB_SYNC_EMAIL="tmp-places-sync@boulder.lockdev.com"
+PB_SYNC_EMAIL="tmp-places-sync@bike.lockdev.com"
 PB_SYNC_CREATED=0
 
 echo "=== Region Place Sync Automation ==="
@@ -52,7 +52,7 @@ if [ -x "./venv/bin/python3" ]; then
         "${@:2}"
 else
     PB_NET=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$(docker compose ps -q pocketbase)")
-    BACKEND_IMG=$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q boulder-backend)")
+    BACKEND_IMG=$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q colorado-bike-map-backend)")
     docker run --rm --network "$PB_NET" \
         -v "$PWD:/app:ro" -w /app \
         -e POCKETBASE_URL="http://pocketbase:8090" \

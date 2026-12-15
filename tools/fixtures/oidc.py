@@ -26,10 +26,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         form=urllib.parse.parse_qs(self.rfile.read(int(self.headers.get('Content-Length','0'))).decode())
-        expected='Basic '+base64.b64encode(('boulder-lockdev:'+SECRET).encode()).decode()
+        expected='Basic '+base64.b64encode(('colorado-bike-map-lockdev:'+SECRET).encode()).decode()
         valid=(self.path=='/api/oidc/token' and self.headers.get('Authorization')==expected and
                form.get('code_verifier')==['x'*64] and form.get('redirect_uri',[''])[0] in
-               ['https://boulder.lockdev.com/pb/api/oauth2-redirect','com.lockdev.boulder:/oauth2redirect'])
+               ['https://bike.lockdev.com/pb/api/oauth2-redirect','com.lockdev.coloradobikemap:/oauth2redirect'])
         code=form.get('code',[''])[0]
         if not valid or code not in USERS:return self.reply(400,{'error':'invalid_grant'})
         self.reply(200,{'access_token':code,'token_type':'Bearer','expires_in':300})

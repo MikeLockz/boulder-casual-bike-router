@@ -13,12 +13,12 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-source = (ROOT / 'ios/BoulderBikeRouter/BoulderBikeRouter/Services/HouseholdOAuth.swift').read_text()
+source = (ROOT / 'ios/ColoradoBikeMap/ColoradoBikeMap/Services/HouseholdOAuth.swift').read_text()
 start = source.index('enum HouseholdOAuthRequest {')
 end = source.index('\n@MainActor\nfinal class HouseholdOAuth')
 core = source[start:end]
-suite = (ROOT / 'ios/BoulderBikeRouter/BoulderBikeRouterTests/HouseholdOAuthTests.swift').read_text()
-suite = suite.replace('@testable import BoulderBikeRouter', '@testable import HouseholdOAuthCore')
+suite = (ROOT / 'ios/ColoradoBikeMap/ColoradoBikeMapTests/HouseholdOAuthTests.swift').read_text()
+suite = suite.replace('@testable import ColoradoBikeMap', '@testable import HouseholdOAuthCore')
 if platform.system() != 'Darwin' or platform.machine() != 'arm64':
     raise SystemExit('Run with the native Apple silicon Mac toolchain')
 cache = Path.home() / 'Library/Caches'

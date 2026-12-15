@@ -13,7 +13,7 @@ required = {'service-access-policy', 'application-tests', 'image-build', 'ios-au
 deadline = time.monotonic() + 900
 while time.monotonic() < deadline:
     request = urllib.request.Request(
-        f'https://api.github.com/repos/MikeLockz/boulder-casual-bike-router/commits/{sha}/check-runs?per_page=100',
+        f'https://api.github.com/repos/MikeLockz/colorado-bike-map/commits/{sha}/check-runs?per_page=100',
         headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
                  'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'})
     with urllib.request.urlopen(request, timeout=20) as response:

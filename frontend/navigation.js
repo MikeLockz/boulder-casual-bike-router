@@ -1,4 +1,4 @@
-// Navigation Module for Boulder Casual Bike Router
+// Navigation Module for Colorado Bike Map
 // GPS tracking, heading-up map, voice turn-by-turn guidance
 
 const Navigation = (() => {
@@ -1173,10 +1173,10 @@ const Navigation = (() => {
             
             let localRoutes = [];
             try {
-                localRoutes = JSON.parse(localStorage.getItem("boulder_local_routes") || "[]");
+                localRoutes = JSON.parse(localStorage.getItem("colorado_bike_map_local_routes") || "[]");
             } catch (e) {}
             localRoutes.unshift(localRoute);
-            localStorage.setItem("boulder_local_routes", JSON.stringify(localRoutes));
+            localStorage.setItem("colorado_bike_map_local_routes", JSON.stringify(localRoutes));
             console.log("[Navigation] Saved route locally to localStorage.");
         }
         

@@ -1,10 +1,10 @@
-# Boulder hosting and recovery
+# Colorado Bike Map hosting and recovery
 
 Implementation in progress, **2026-11-22 America/Denver**. Production remains on
 VM 100, source `cc02768d6f4739f173ad7e7416fcbe19e57e31e7`. VM 110 has a restricted signed staging deployment; neither real-client SSO nor
 cutover is accepted. The shared apps-host plan records the current deployed
 source and image checkpoint; the guest holds the exact image values in
-`/etc/lockdev-apps/boulder/release.env`. Keep the old
+`/etc/lockdev-apps/colorado-bike-map/release.env`. Keep the old
 writers, route and database until the shared apps-host plan's cutover window.
 
 ## Placement and source
@@ -12,8 +12,8 @@ writers, route and database until the shared apps-host plan's cutover window.
 The new host is `lockdev-apps`, Proxmox VM 110, LAN `192.168.1.46`, Tailscale
 `100.97.153.78`. `lockdev-infra/guests/apps-host/` owns provisioning, shared
 Traefik, network policy, backup controller and host telemetry. This repository
-owns the application code, immutable images, production Compose and Boulder
-route in `config/traefik/rules/boulder.yml`. The service catalog explicitly
+owns the application code, immutable images, production Compose and Colorado Bike Map
+route in `config/traefik/rules/colorado-bike-map.yml`. The service catalog explicitly
 records both route locations during staging, keeping production DNS on VM 100.
 
 `compose.production.yml` publishes no host ports. Only the static frontend joins
@@ -30,7 +30,7 @@ are an explicit code-only allowlist; `.env`, databases, keys, PEM files, local
 venvs and graph caches are excluded. Build and publish in CI, never on VM 110.
 The public GHCR images and source attestations are verified by the root-owned
 dispatcher before deployment. A real main-branch CI deployment succeeded at
-[run 44996525186](https://github.com/MikeLockz/boulder-casual-bike-router/actions/runs/44996525186).
+[run 44996525186](https://github.com/MikeLockz/colorado-bike-map/actions/runs/44996525186).
 Its federated runner reached only the new host’s forced deployment SSH account;
 the checked HTTPS, metrics and other-host SSH destinations were denied.
 
@@ -43,19 +43,19 @@ Directory administrators receive no PocketBase superuser session. `_superusers`
 remains SSH-assisted recovery only, blocked at the application frontend.
 
 Protected provider configuration is JSON at
-`/etc/lockdev-apps/boulder/oidc.json`, mounted read-only only into PocketBase as
-`/run/secrets/boulder-oidc.json`:
+`/etc/lockdev-apps/colorado-bike-map/oidc.json`, mounted read-only only into PocketBase as
+`/run/secrets/colorado-bike-map-oidc.json`:
 
 ```json
-{"client_id":"boulder-lockdev","client_secret":"PROTECTED_RUNTIME_VALUE"}
+{"client_id":"colorado-bike-map-lockdev","client_secret":"PROTECTED_RUNTIME_VALUE"}
 ```
 
 Never commit that file. Register the confidential Authelia client with PKCE S256,
 authorization code flow, scopes `openid profile email groups` and only these exact
 redirects:
 
-- Web: `https://boulder.lockdev.com/pb/api/oauth2-redirect`
-- Native: `com.lockdev.boulder:/oauth2redirect`
+- Web: `https://bike.lockdev.com/pb/api/oauth2-redirect`
+- Native: `com.lockdev.coloradobikemap:/oauth2redirect`
 
 The web uses integrity-verified, vendored PocketBase SDK 0.29.0 for state/PKCE and
 the realtime callback, then the existing `pocketbase_auth` session abstraction.
@@ -64,7 +64,7 @@ S256, exact callback validation and a server-side code exchange through PocketBa
 The resulting token goes through the existing Keychain-backed `AuthSessionStore`.
 The client secret is never sent to browser/iPhone code.
 
-**Existing profile linking requires an authenticated Boulder session.** Sign in
+**Existing profile linking requires an authenticated Colorado Bike Map session.** Sign in
 to the existing profile first, then choose **Link LockDev to this profile** in
 Settings from that same session (web or iOS). The
 hook rejects PocketBase's email-only fallback when no matching authenticated
@@ -82,7 +82,7 @@ PocketBase administrative tools, never expose its admin endpoint publicly.
 
 Initial staged token lifetime and maximum household renewal age are 15 minutes.
 After that a new OIDC authorization is required; a removed group cannot acquire
-a new session. The staged `BOULDER_HOUSEHOLD_PASSWORD_RECOVERY=1` retains password recovery
+a new session. The staged `COLORADO_BIKE_MAP_HOUSEHOLD_PASSWORD_RECOVERY=1` retains password recovery
 until client acceptance. A successful password sign-in starts its own 15-minute
 recovery window; an old SSO timestamp cannot make the retained password unusable.
 This is a temporary admission/revocation exception: a removed directory member
@@ -97,11 +97,11 @@ group-removal behavior against the live identity provider.
 
 ## Runtime and maintenance
 
-Root-owned definitions: `/etc/lockdev-apps/boulder/{compose.yml,release.env,oidc.json}`.
-Data: `/srv/lockdev-apps/data/boulder/pocketbase/` (entire PocketBase directory,
-including uploads and SQLite files), and `/srv/lockdev-apps/data/boulder/graphs/`
+Root-owned definitions: `/etc/lockdev-apps/colorado-bike-map/{compose.yml,release.env,oidc.json}`.
+Data: `/srv/lockdev-apps/data/colorado-bike-map/pocketbase/` (entire PocketBase directory,
+including uploads and SQLite files), and `/srv/lockdev-apps/data/colorado-bike-map/graphs/`
 (regenerable caches). Release manifests/checkpoints belong under
-`/srv/lockdev-apps/releases/boulder/RELEASE/`. Only the reviewed fixed dispatcher
+`/srv/lockdev-apps/releases/colorado-bike-map/RELEASE/`. Only the reviewed fixed dispatcher
 may execute a CI deployment; no Docker-group membership or arbitrary Compose uploads.
 Provenance enforcement and the forced-command deployment are active on staging.
 The GitHub environment accepts only main, and main requires policy, application,
@@ -113,7 +113,7 @@ Flask runs one Gunicorn worker with eight threads; that worker owns both graphs.
 404 for `/internal/`. Route metrics contain only known region/status labels,
 never user IDs, coordinates or request tokens. Production has no backend/PB ports.
 
-The independent backup controller stops only Boulder backend/PocketBase, cold
+The independent backup controller stops only Colorado Bike Map backend/PocketBase, cold
 copies all PB files, restarts in a finally path, checks SQLite copies, verifies a
 complete checksum-manifest archive, encrypts with the public recovery certificate,
 then sends directly from VM 110 to Tower LAN SSH. Only a separate remote ciphertext
@@ -156,7 +156,7 @@ Image rollback alone does not reverse schema migrations.
 
 The confidential Authelia client is registered. Monitoring reaches the private
 central ingestion endpoint; all five collection jobs report up, and all three
-Boulder containers have resource metrics. The restricted notification publisher
+Colorado Bike Map containers have resource metrics. The restricted notification publisher
 passed publish/read/other-topic boundaries; phone receipt remains pending.
 
 Pending: real profile linking, browser/iPhone SSO, live denied-group/cross-user
@@ -172,7 +172,7 @@ No migration-complete claim is justified yet. Eldorado Fly/Pages and stopped
 LXC 902 remain unchanged.
 
 The prior `fd6ac3b` recovery/reboot checkpoint is backed by
-[publication 44996166255](https://github.com/MikeLockz/boulder-casual-bike-router/actions/runs/44996166255).
+[publication 44996166255](https://github.com/MikeLockz/colorado-bike-map/actions/runs/44996166255).
 Its image digests are backend `82e5b0a9ad3ae4c15eb2efab8669637e1946b780560579223ecf61e5b2dcf431`,
 frontend `8adc52cf12d7239b394bf3100f2d3e51b33ce8175fc5fa01cc5287193f70e9a2`,
 and PocketBase `8091beee8bc666e5d43f16d5d8df3830489783dd4d8bff600b7eae1c878806b2`.
@@ -198,8 +198,8 @@ as well as existing-profile linking. Do not select an older authentication image
 for production rollback without reviewing compatibility with this admission rule.
 
 Image rollback/return was rehearsed on staging through
-[runs 44997942532](https://github.com/MikeLockz/boulder-casual-bike-router/actions/runs/44997942532)
-and [44998241997](https://github.com/MikeLockz/boulder-casual-bike-router/actions/runs/44998241997).
+[runs 44997942532](https://github.com/MikeLockz/colorado-bike-map/actions/runs/44997942532)
+and [44998241997](https://github.com/MikeLockz/colorado-bike-map/actions/runs/44998241997).
 Stable profile ownership and all 247 staging analytics rows survived; no database
 restore occurred. The guest receipt is `/var/lib/lockdev-apps/rollback-data-proof.json`.
 

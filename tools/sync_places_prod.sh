@@ -1,6 +1,6 @@
 #!/bin/bash
 # Admin helper to sync Front Range places into production PocketBase on lockdev-apps.
-# Uses strict host-key verification, a read-only container on boulder_private, and
+# Uses strict host-key verification, a read-only container on colorado-bike-map_private, and
 # a temporary PocketBase superuser that is unconditionally deleted on exit.
 
 set -euo pipefail
@@ -23,12 +23,12 @@ REGION="$1"
 shift
 TMPDIR=$(mktemp -d)
 chmod 755 "$TMPDIR"
-PB_SYNC_EMAIL="tmp-places-sync@boulder.lockdev.com"
+PB_SYNC_EMAIL="tmp-places-sync@bike.lockdev.com"
 PB_SYNC_CREATED=0
 
 cleanup() {
     if [ "$PB_SYNC_CREATED" = "1" ]; then
-        sudo -n docker exec boulder-pocketbase-1 \
+        sudo -n docker exec colorado-bike-map-pocketbase-1 \
             /usr/local/bin/pocketbase superuser delete "$PB_SYNC_EMAIL" --dir /pb_data >/dev/null 2>&1 || true
         echo "Cleaned up temporary superuser."
     fi
@@ -40,13 +40,13 @@ cat > "$TMPDIR/sync_places.py"
 chmod 644 "$TMPDIR/sync_places.py"
 
 TEMP_PASS=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
-sudo -n docker exec boulder-pocketbase-1 \
+sudo -n docker exec colorado-bike-map-pocketbase-1 \
     /usr/local/bin/pocketbase superuser upsert "$PB_SYNC_EMAIL" "$TEMP_PASS" --dir /pb_data >/dev/null
 PB_SYNC_CREATED=1
 echo "Created temporary superuser, starting place sync..."
 
-BACKEND_IMG=$(sudo -n docker inspect -f "{{.Config.Image}}" boulder-boulder-backend-1)
-sudo -n docker run --rm --network boulder_private \
+BACKEND_IMG=$(sudo -n docker inspect -f "{{.Config.Image}}" colorado-bike-map-colorado-bike-map-backend-1)
+sudo -n docker run --rm --network colorado-bike-map_private \
     -v "$TMPDIR/sync_places.py:/app/tools/sync_places.py:ro" \
     -e POCKETBASE_URL="http://pocketbase:8090" \
     -e POCKETBASE_ADMIN_EMAIL="$PB_SYNC_EMAIL" \

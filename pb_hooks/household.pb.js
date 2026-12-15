@@ -11,19 +11,19 @@ onRealtimeSubscribeRequest((e) => {
 
 onBootstrap((e) => {
     e.next();
-    if ($os.getenv("BOULDER_HOUSEHOLD_OIDC") !== "1") return;
-    const config = JSON.parse(toString($os.readFile("/run/secrets/boulder-oidc.json")));
-    if (config.client_id !== "boulder-lockdev" || typeof config.client_secret !== "string" || config.client_secret.length < 32) {
-        throw new Error("Invalid protected Boulder OIDC configuration");
+    if ($os.getenv("COLORADO_BIKE_MAP_HOUSEHOLD_OIDC") !== "1") return;
+    const config = JSON.parse(toString($os.readFile("/run/secrets/colorado-bike-map-oidc.json")));
+    if (config.client_id !== "colorado-bike-map-lockdev" || typeof config.client_secret !== "string" || config.client_secret.length < 32) {
+        throw new Error("Invalid protected Colorado Bike Map OIDC configuration");
     }
     const users = e.app.findCollectionByNameOrId("users");
     const oauth = {
         enabled: true,
         providers: [{
             name: "oidc", clientId: config.client_id, clientSecret: config.client_secret,
-            authURL: "https://authelia.lockdev.com/api/oidc/authorization",
-            tokenURL: "https://authelia.lockdev.com/api/oidc/token",
-            userInfoURL: "https://authelia.lockdev.com/api/oidc/userinfo",
+            authURL: config.auth_url || "https://authelia.lockdev.com/api/oidc/authorization",
+            tokenURL: config.token_url || "https://authelia.lockdev.com/api/oidc/token",
+            userInfoURL: config.userinfo_url || "https://authelia.lockdev.com/api/oidc/userinfo",
             extra: {}
         }]
     };
@@ -33,7 +33,7 @@ onBootstrap((e) => {
         users.oauth2 = oauth;
         e.app.save(users);
     }
-    if ($os.getenv("BOULDER_HOUSEHOLD_PASSWORD_RECOVERY") === "0" && users.passwordAuth.enabled) {
+    if ($os.getenv("COLORADO_BIKE_MAP_HOUSEHOLD_PASSWORD_RECOVERY") === "0" && users.passwordAuth.enabled) {
         // Administrator-only acceptance switch. Never re-enable passwords on a
         // rerun; invalidate retained password sessions when this switch closes.
         users.passwordAuth.enabled = false;
@@ -52,13 +52,13 @@ onRecordAuthWithOAuth2Request((e) => {
     }
     if (e.record) {
         if (e.auth && e.auth.collection().name === "users" && e.auth.id !== e.record.id) {
-            throw new ForbiddenError("This LockDev identity belongs to another Boulder profile");
+            throw new ForbiddenError("This LockDev identity belongs to another Colorado Bike Map profile");
         }
         const subject = e.record.getString("household_subject");
         if (subject && subject !== user.id) throw new ForbiddenError("This profile is linked to another identity");
         // PocketBase's email fallback alone is not consent to link an old profile.
         if (!subject && (!e.auth || e.auth.collection().name !== "users" || e.auth.id !== e.record.id)) {
-            throw new ForbiddenError("Sign in to the existing Boulder profile before linking LockDev");
+            throw new ForbiddenError("Sign in to the existing Colorado Bike Map profile before linking LockDev");
         }
     }
     // New household profiles come only from verified provider data. Do not let
@@ -74,20 +74,20 @@ onRecordAuthWithOAuth2Request((e) => {
         const subject = e.record.getString("household_subject");
         if (subject && subject !== user.id) throw new ForbiddenError("This profile is linked to another identity");
     }
-    e.set("boulder_household_subject", user.id);
-    e.set("boulder_household_profile", e.record ? e.record.id : "");
+    e.set("colorado_bike_map_household_subject", user.id);
+    e.set("colorado_bike_map_household_profile", e.record ? e.record.id : "");
     e.next();
 }, "users");
 
 onRecordAuthRequest((e) => {
-    if (e.authMethod === "password" && $os.getenv("BOULDER_HOUSEHOLD_PASSWORD_RECOVERY") === "1" &&
+    if (e.authMethod === "password" && $os.getenv("COLORADO_BIKE_MAP_HOUSEHOLD_PASSWORD_RECOVERY") === "1" &&
         e.record.getString("household_subject")) {
         e.record.set("household_recovery_authenticated_at", new Date().toISOString());
         e.app.save(e.record);
     }
     if (e.authMethod !== "oauth2") return e.next();
-    const subject = e.get("boulder_household_subject");
-    const profile = e.get("boulder_household_profile");
+    const subject = e.get("colorado_bike_map_household_subject");
+    const profile = e.get("colorado_bike_map_household_profile");
     if (typeof subject !== "string" || !subject || !e.record || (profile && profile !== e.record.id)) {
         throw new UnauthorizedError("Household authentication context is missing or changed");
     }
@@ -117,7 +117,7 @@ onRecordAuthRefreshRequest((e) => {
     if (subject || linked) {
         if (!subject) throw new UnauthorizedError("Please complete LockDev sign-in again");
         let last = Date.parse(e.record.getString("household_authenticated_at").replace(" ", "T"));
-        if ($os.getenv("BOULDER_HOUSEHOLD_PASSWORD_RECOVERY") === "1") {
+        if ($os.getenv("COLORADO_BIKE_MAP_HOUSEHOLD_PASSWORD_RECOVERY") === "1") {
             const recovery = Date.parse(e.record.getString("household_recovery_authenticated_at").replace(" ", "T"));
             if (Number.isFinite(recovery) && (!Number.isFinite(last) || recovery > last)) last = recovery;
         }
