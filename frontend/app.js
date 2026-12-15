@@ -106,7 +106,41 @@ function getAnalyticsHeaders() {
     return headers;
 }
 
+function trackUmamiEvent(name, props = {}) {
+    try {
+        const umami = window.umami;
+        if (!umami || typeof umami.track !== "function" || !name) return;
+        const cleanProps = {};
+        for (const [key, value] of Object.entries(props || {})) {
+            if (value !== undefined && value !== null && value !== "") {
+                cleanProps[key] = typeof value === "string" ? value.slice(0, 80) : value;
+            }
+        }
+        if (Object.keys(cleanProps).length > 0) {
+            umami.track(String(name).slice(0, 50), cleanProps);
+        } else {
+            umami.track(String(name).slice(0, 50));
+        }
+    } catch (_) {
+        // Never block app interaction if analytics is unavailable.
+    }
+}
+
 function sendAnalyticsEvent(path, payload) {
+    if (path === "/api/analytics/place-search") {
+        trackUmamiEvent("place_search", {
+            target: payload?.target || "unknown",
+            selected: Boolean(payload?.selected_place),
+            result_count: typeof payload?.result_count === "number" ? payload.result_count : undefined
+        });
+    } else if (path === "/api/analytics/route-event" && payload?.event_type) {
+        trackUmamiEvent(payload.event_type, {
+            route_type: payload.route_type || "unknown",
+            region: activeRegionId,
+            segment_count: typeof payload.segment_count === "number" ? payload.segment_count : undefined
+        });
+    }
+
     fetch(`${API_BASE}${path}`, {
         method: "POST",
         headers: getAnalyticsHeaders(),
@@ -119,6 +153,7 @@ function sendAnalyticsEvent(path, payload) {
 }
 window.analyticsSessionId = analyticsSessionId;
 window.sendAnalyticsEvent = sendAnalyticsEvent;
+window.trackUmamiEvent = trackUmamiEvent;
 window.getGuestHeaders = getGuestHeaders;
 window.getNavigationHeaders = getNavigationHeaders;
 
@@ -435,7 +470,9 @@ function initAppNavigation() {
     const tabButtons = document.querySelectorAll(".app-tab-btn[data-app-tab]");
     tabButtons.forEach(button => {
         button.addEventListener("click", () => {
-            switchAppSection(button.dataset.appTab);
+            const tab = button.dataset.appTab;
+            switchAppSection(tab);
+            trackUmamiEvent("tab_switch", { tab });
         });
     });
     switchAppSection("plan");
