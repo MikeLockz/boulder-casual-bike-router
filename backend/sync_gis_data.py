@@ -160,9 +160,13 @@ def fetch_arcgis_geojson_pages(
     while True:
         params = dict(base_params, resultOffset=offset)
         page = request_json(url, params)
+        if not isinstance(page, dict):
+            raise RuntimeError(f"Unexpected ArcGIS response type at {url}: {type(page).__name__}")
         if "error" in page:
             raise RuntimeError(f"ArcGIS query error at {url}: {page['error']}")
-        page_features = page.get("features", [])
+        page_features = page.get("features")
+        if not isinstance(page_features, list):
+            raise RuntimeError(f"ArcGIS response missing features list at {url}")
         features.extend(page_features)
         if len(page_features) < page_size:
             break

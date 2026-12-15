@@ -13,7 +13,7 @@ import networkx as nx
 GRAPH_CACHE_FORMAT_VERSION = 1
 
 # GRAPH_BUILD_VERSION should be bumped whenever the graph building or weighting logic in app.py changes.
-GRAPH_BUILD_VERSION = 12
+GRAPH_BUILD_VERSION = 13
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 GRAPH_CACHE_DIR = os.path.join(BACKEND_DIR, ".graph_cache")
@@ -195,6 +195,21 @@ def get_source_hashes(region_config):
     return hashes
 
 
+def _find_unhashed_configured_source(region_config, source_hashes):
+    """Return the first configured source filename whose SHA-256 hash is None, or None if all hashed cleanly."""
+    for single_key, list_key in SOURCE_FILE_GROUPS:
+        if region_config.get(list_key) is not None:
+            entries = source_hashes.get(list_key) or []
+            for entry in entries:
+                if not isinstance(entry, dict) or not entry.get("sha256"):
+                    return entry.get("file") if isinstance(entry, dict) else list_key
+        else:
+            filepath = region_config.get(single_key)
+            if filepath and not source_hashes.get(single_key):
+                return os.path.basename(filepath)
+    return None
+
+
 def save_graph_bundle(
     region_id,
     G,
@@ -214,6 +229,9 @@ def save_graph_bundle(
         cache_path = get_cache_path(region_id)
 
         source_hashes = get_source_hashes(region_config)
+        unhashed = _find_unhashed_configured_source(region_config, source_hashes)
+        if unhashed is not None:
+            return False, f"source_hash_failed: {unhashed}"
         if expected_source_hashes is not None and source_hashes != expected_source_hashes:
             return False, "source_files_changed_during_build"
 
@@ -317,10 +335,13 @@ def load_graph_bundle(region_id, region_config, weights):
                 if not os.path.exists(path):
                     return None, f"source_file_missing: {os.path.basename(path)}"
                 current_hash = hash_file(path)
+                expected_sha = expected_entry.get("sha256") if isinstance(expected_entry, dict) else None
                 if (
                     not isinstance(expected_entry, dict)
                     or expected_entry.get("file") != os.path.basename(path)
-                    or current_hash != expected_entry.get("sha256")
+                    or not expected_sha
+                    or not current_hash
+                    or current_hash != expected_sha
                 ):
                     return None, f"hash_mismatch for {os.path.basename(path)}"
         else:
@@ -330,7 +351,7 @@ def load_graph_bundle(region_id, region_config, weights):
                 if not os.path.exists(filepath):
                     return None, f"source_file_missing: {os.path.basename(filepath)}"
                 current_hash = hash_file(filepath)
-                if current_hash != expected_hash:
+                if not expected_hash or not current_hash or current_hash != expected_hash:
                     return None, f"hash_mismatch for {os.path.basename(filepath)}"
             else:
                 if expected_hash is not None:

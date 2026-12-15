@@ -421,5 +421,23 @@ class GraphCacheTests(unittest.TestCase):
         self.assertIsNone(bundle)
         self.assertTrue(hit_reason.startswith("hash_mismatch"))
 
+    def test_unreadable_configured_source_never_saves_or_hits(self):
+        """13. A configured source file that fails to hash (sha256=None) is rejected on save and load."""
+        osm_a = self.create_dummy_file("osm_a")
+        unified_config = {
+            "name": "Unified Test",
+            "bbox": (39.88, -105.30, 40.09, -104.98),
+            "capabilities": {},
+            "osm_cache_files": [osm_a],
+            "stress_cache_files": [],
+            "offstreet_cache_files": [],
+        }
+        with patch("graph_cache.hash_file", return_value=None):
+            ok, reason = graph_cache.save_graph_bundle(
+                graph_cache.UNIFIED_GRAPH_ID, nx.DiGraph(), {}, set(), set(), {}, unified_config, graph_cache.DEFAULT_WEIGHTS
+            )
+            self.assertFalse(ok)
+            self.assertTrue(reason.startswith("source_hash_failed"))
+
 if __name__ == "__main__":
     unittest.main()

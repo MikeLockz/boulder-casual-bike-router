@@ -240,13 +240,17 @@ class NodeGridIndex:
             return None, float("inf")
         cx = int(math.floor(lat / self.cell_size))
         cy = int(math.floor(lon / self.cell_size))
+        # Lower-bound distance (meters) per grid ring at this latitude.
+        lat_step_m = self.cell_size * 111000.0
+        lon_step_m = self.cell_size * 111000.0 * max(0.1, math.cos(math.radians(lat)))
+        min_cell_m = min(lat_step_m, lon_step_m) * 0.99
+
         best_node = None
         best_dist = float("inf")
-        found_ring = None
 
         for ring in range(max_rings + 1):
-            if found_ring is not None and ring > found_ring + 1:
-                break
+            if best_node is not None and ring >= 1 and ((ring - 1) * min_cell_m) > best_dist:
+                return best_node, best_dist
             if ring == 0:
                 cells = [(cx, cy)]
             else:
@@ -266,9 +270,12 @@ class NodeGridIndex:
                     if dist < best_dist:
                         best_dist = dist
                         best_node = node_id
-                        if found_ring is None:
-                            found_ring = ring
-        return best_node, best_dist
+
+        # If max_rings was reached without proving no closer node exists outside the search box,
+        # signal caller to fall back to an exact full scan.
+        if best_node is not None and (max_rings * min_cell_m) > best_dist:
+            return best_node, best_dist
+        return None, float("inf")
 
 
 class RegionGraphManager:
@@ -629,14 +636,20 @@ def fetch_osm_data(region_id):
     """Fetch OpenStreetMap data for specified region or unified graph from cache or Overpass API."""
     config = get_region_config(region_id)
     cache_files = iter_configured_source_files(config, "osm_cache_file", "osm_cache_files")
+    if config.get("osm_cache_files") is not None:
+        missing = [os.path.basename(path) for path in cache_files if not os.path.exists(path)]
+        if missing:
+            raise FileNotFoundError(
+                f"Missing required OSM tile(s) for {region_id}: {', '.join(missing)}"
+            )
+        print(f"Loading and merging {len(cache_files)} OSM cache files for {region_id}...")
+        return _load_merged_osm_files(cache_files)
+
     existing_files = [path for path in cache_files if os.path.exists(path)]
     if existing_files:
-        if len(existing_files) == 1 and config.get("osm_cache_files") is None:
-            print(f"Loading {region_id} OSM data from cache...")
-            with open(existing_files[0], "r") as f:
-                return json.load(f)
-        print(f"Loading and merging {len(existing_files)} OSM cache files for {region_id}...")
-        return _load_merged_osm_files(existing_files)
+        print(f"Loading {region_id} OSM data from cache...")
+        with open(existing_files[0], "r") as f:
+            return json.load(f)
 
     cache_file = cache_files[0] if cache_files else None
     if not cache_file:
@@ -1035,10 +1048,14 @@ def get_way_class_and_multiplier(tags, weights, way_nodes=None, safe_crossing_no
     # confirms they are a Multi-Use Path or Bike Park Path.
     is_sidewalk_way = tags.get("footway") == "sidewalk"
     surface = str(tags.get("surface", "")).lower()
+    access_tag = str(tags.get("access", "")).strip().lower()
+    has_explicit_bike_allow = bicycle in {"yes", "designated", "permissive"}
+    is_private_path = access_tag in {"private", "no"} and not has_explicit_bike_allow
     is_shared_or_paved_path = (
         highway == "path"
         and not is_sidewalk_way
-        and bicycle != "no"
+        and not is_private_path
+        and bicycle not in {"no", "private"}
         and (
             tags.get("segregated") in {"no", "yes"}
             or surface in {"paved", "asphalt", "concrete"}
@@ -1466,12 +1483,18 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                 continue
                 
             lanes_str = tags.get("lanes", "")
+            has_explicit_lanes = False
+            lanes = 2
             try:
                 if ";" in lanes_str:
-                    lanes = max([int(x) for x in lanes_str.split(";") if x.isdigit()])
-                else:
-                    lanes = int(lanes_str) if lanes_str.isdigit() else 2
-            except:
+                    parsed = [int(x) for x in lanes_str.split(";") if x.isdigit()]
+                    if parsed:
+                        lanes = max(parsed)
+                        has_explicit_lanes = True
+                elif lanes_str.isdigit():
+                    lanes = int(lanes_str)
+                    has_explicit_lanes = True
+            except Exception:
                 lanes = 2
                 
             try:
@@ -1479,11 +1502,13 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                 lanes_bwd = int(tags.get("lanes:backward", "0"))
                 if lanes_fwd + lanes_bwd > 0:
                     lanes = lanes_fwd + lanes_bwd
-            except:
+                    has_explicit_lanes = True
+            except Exception:
                 pass
                 
             is_divided_arterial = (
                 tags.get("oneway") in {"yes", "1", "true", "-1"}
+                and has_explicit_lanes
                 and lanes >= 2
                 and highway in {"primary", "primary_link", "secondary", "secondary_link"}
             )
@@ -1563,7 +1588,12 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                                 facility_type = "On-Street Bike Lane"
                             if is_roadway and stress_level == "None":
                                 stress_level = infer_osm_roadway_stress(tags, is_major_way)
-                            if not is_roadway and bicycles_allowed != "No" and offstreet_type in OFFSTREET_TRAIL_TYPES:
+                            if (
+                                not is_roadway
+                                and edge_infra_type not in {"crossing_safe", "crossing_unsafe"}
+                                and bicycles_allowed != "No"
+                                and offstreet_type in OFFSTREET_TRAIL_TYPES
+                            ):
                                 edge_infra_type = "separated_path"
                                 edge_base_multiplier = weights.get("separated_path", 0.5)
                                 stress_level = "Low"
@@ -1701,7 +1731,12 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                             facility_type = "On-Street Bike Lane"
                         if is_roadway and stress_level == "None":
                             stress_level = infer_osm_roadway_stress(tags, is_major_way)
-                        if not is_roadway and bicycles_allowed != "No" and offstreet_type in OFFSTREET_TRAIL_TYPES:
+                        if (
+                            not is_roadway
+                            and edge_infra_type not in {"crossing_safe", "crossing_unsafe"}
+                            and bicycles_allowed != "No"
+                            and offstreet_type in OFFSTREET_TRAIL_TYPES
+                        ):
                             edge_infra_type = "separated_path"
                             edge_base_multiplier = weights.get("separated_path", 0.5)
                             stress_level = "Low"
@@ -2266,112 +2301,35 @@ def edge_cost_components(edge_data, weights):
 def make_edge_weight(weights):
     return lambda _u, _v, edge_data: edge_cost_components(edge_data, weights)[1]
 
+MAX_ROUTE_SNAP_DISTANCE_METERS = 1500.0
+
+
+def validate_route_weights(raw_weights):
+    """Validate optional client weights dict as finite, non-negative numbers merged onto defaults."""
+    if raw_weights is None:
+        return dict(DEFAULT_WEIGHTS), None
+    if not isinstance(raw_weights, dict):
+        return None, "weights must be a JSON object"
+    validated = dict(DEFAULT_WEIGHTS)
+    for key, value in raw_weights.items():
+        if isinstance(value, bool):
+            return None, f"Invalid weight for '{key}': expected a non-negative number"
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None, f"Invalid weight for '{key}': expected a non-negative number"
+        if not math.isfinite(numeric) or numeric < 0.0:
+            return None, f"Invalid weight for '{key}': must be a finite non-negative number"
+        validated[key] = numeric
+    return validated, None
+
+
 def update_graph_weights(G, weights):
-    """Update all edge multipliers and weights in the graph G based on weights dictionary."""
-    FACILITY_BONUS_ROUTING = {
-        "Designated Bike Route": weights.get("facility_designated_route", DEFAULT_WEIGHTS.get("facility_designated_route", 0.55)),
-        "Protected Bike Lane":   weights.get("facility_protected_lane",   DEFAULT_WEIGHTS.get("facility_protected_lane",   0.20)),
-        "Separated Bike Lane":   weights.get("facility_protected_lane",   DEFAULT_WEIGHTS.get("facility_protected_lane",   0.20)),
-        "On-Street Bike Lane":   weights.get("facility_onstreet_lane",    DEFAULT_WEIGHTS.get("facility_onstreet_lane",    0.55)),
-        "Bikeable Shoulder":     weights.get("facility_bikeable_shoulder",DEFAULT_WEIGHTS.get("facility_bikeable_shoulder",0.65)),
-        "Contra Flow Bike Lane": weights.get("facility_contraflow",       DEFAULT_WEIGHTS.get("facility_contraflow",       0.45)),
-    }
-
+    """Update all edge multipliers and weights in the graph G using canonical edge_cost_components."""
     for u, v, d in G.edges(data=True):
-        infra_type = d.get("type", "residential")
-        base_multiplier = weights.get(infra_type, DEFAULT_WEIGHTS.get(infra_type, 1.0))
-
-        # Apply Boulder GIS facility type bonus (official designated routes etc.)
-        facility_type = d.get("facility_type", "None")
-        facility_modifier = FACILITY_BONUS_ROUTING.get(facility_type, 1.0)
-
-        # Parse lanes count from tags to identify 4+ lane arterials
-        tags = d.get("tags", {})
-        lanes_str = tags.get("lanes", "")
-        try:
-            if ";" in lanes_str:
-                lanes = max([int(x) for x in lanes_str.split(";") if x.isdigit()])
-            else:
-                lanes = int(lanes_str) if lanes_str.isdigit() else 2
-        except:
-            lanes = 2
-
-        # Check forward/backward lanes
-        try:
-            lanes_fwd = int(tags.get("lanes:forward", "0"))
-            lanes_bwd = int(tags.get("lanes:backward", "0"))
-            if lanes_fwd + lanes_bwd > 0:
-                lanes = lanes_fwd + lanes_bwd
-        except:
-            pass
-
-        highway = tags.get("highway", "")
-        is_major_busy_road = (lanes >= 4) or (highway in ["primary", "primary_link", "secondary", "secondary_link"])
-
-        if is_major_busy_road:
-            GIS_BASE_CAP = {
-                "Protected Bike Lane":   weights.get("separated_path",    DEFAULT_WEIGHTS.get("separated_path",    0.5)),
-                "Separated Bike Lane":   weights.get("separated_path",    DEFAULT_WEIGHTS.get("separated_path",    0.5)),
-                "On-Street Bike Lane":   weights.get("busy_with_lane",    DEFAULT_WEIGHTS.get("busy_with_lane",    5.0)),
-                "Designated Bike Route": weights.get("busy_with_sharrow", DEFAULT_WEIGHTS.get("busy_with_sharrow", 8.0)),
-                "Bikeable Shoulder":     weights.get("busy_undesignated", DEFAULT_WEIGHTS.get("busy_undesignated", 15.0)),
-                "Contra Flow Bike Lane": weights.get("busy_with_lane",    DEFAULT_WEIGHTS.get("busy_with_lane",    5.0)),
-            }
-        else:
-            GIS_BASE_CAP = {
-                "Protected Bike Lane":   weights.get("separated_path",    DEFAULT_WEIGHTS.get("separated_path",    0.5)),
-                "Separated Bike Lane":   weights.get("separated_path",    DEFAULT_WEIGHTS.get("separated_path",    0.5)),
-                "On-Street Bike Lane":   weights.get("sharrow_minor",     DEFAULT_WEIGHTS.get("sharrow_minor",     1.3)),
-                "Designated Bike Route": weights.get("residential",       DEFAULT_WEIGHTS.get("residential",       1.2)),
-                "Bikeable Shoulder":     weights.get("busy_with_lane",    DEFAULT_WEIGHTS.get("busy_with_lane",    3.0)),
-                "Contra Flow Bike Lane": weights.get("sharrow_minor",     DEFAULT_WEIGHTS.get("sharrow_minor",     1.3)),
-            }
-
-        if facility_type in GIS_BASE_CAP:
-            # Use whichever is lower: OSM-derived base or GIS cap
-            base_multiplier = min(base_multiplier, GIS_BASE_CAP[facility_type])
-
-        # Apply stress modifier if matched (default separated paths to Low stress)
-        stress = d.get("bikestress", "None")
-        if stress == "None" and infra_type == "separated_path":
-            stress = "Low"
-
-        stress_modifier = 1.0
-        if stress == "Low":
-            stress_modifier = weights.get("stress_low", DEFAULT_WEIGHTS.get("stress_low", 0.7))
-        elif stress == "High":
-            stress_modifier = weights.get("stress_high", DEFAULT_WEIGHTS.get("stress_high", 2.0))
-
-        # Apply off-street modifiers
-        offstreet_modifier = 1.0
-        bicycles_allowed = d.get("bicycles_allowed", "Yes")
-
-        if bicycles_allowed == "No":
-            # Bicycles forbidden -> Blocked segment!
-            final_multiplier = 999999.0
-        else:
-            offstreet_type = d.get("offstreet_type", "None")
-            if offstreet_type == "Multi-Use Path":
-                # Cap the base multiplier at the separated_path level since GIS confirms it's a dedicated off-street path
-                base_multiplier = min(base_multiplier, weights.get("separated_path", DEFAULT_WEIGHTS.get("separated_path", 0.5)))
-                offstreet_modifier = weights.get("offstreet_multiuse", DEFAULT_WEIGHTS.get("offstreet_multiuse", 0.8))
-            elif offstreet_type == "Soft Surface Trail":
-                offstreet_modifier = weights.get("offstreet_soft_surface", DEFAULT_WEIGHTS.get("offstreet_soft_surface", 1.0))
-
-            ebike_allowed = d.get("ebike_allowed", "Yes")
-            ebike_modifier = 1.0
-            if ebike_allowed == "No":
-                ebike_modifier = weights.get("ebike_restricted", DEFAULT_WEIGHTS.get("ebike_restricted", 1.0))
-
-            final_multiplier = base_multiplier * facility_modifier * stress_modifier * offstreet_modifier * ebike_modifier
-
+        final_multiplier, edge_cost = edge_cost_components(d, weights)
         G[u][v]["multiplier"] = final_multiplier
-
-        length = d.get("length", 0.0)
-        if infra_type == "crossing_unsafe":
-            G[u][v]["weight"] = (length + 100.0) * final_multiplier
-        else:
-            G[u][v]["weight"] = length * final_multiplier
+        G[u][v]["weight"] = edge_cost
 
 @app.route("/api/route", methods=["POST", "OPTIONS"])
 def get_route():
@@ -2385,7 +2343,9 @@ def get_route():
     start_lon = data.get("start_lon")
     end_lat = data.get("end_lat")
     end_lon = data.get("end_lon")
-    custom_weights = data.get("weights") or DEFAULT_WEIGHTS
+    custom_weights, weights_error = validate_route_weights(data.get("weights"))
+    if weights_error:
+        return region_error("invalid_weights", weights_error)
     region_id = data.get("region")
 
     if any(value is None for value in [start_lat, start_lon, end_lat, end_lon]):
@@ -2434,6 +2394,20 @@ def get_route():
             
             if sub_start_node is None or sub_end_node is None:
                 return jsonify({"error": f"Could not locate routing node for point {p+1}."}), 404
+            if sub_start_dist > MAX_ROUTE_SNAP_DISTANCE_METERS:
+                return region_error(
+                    "unsupported_coordinate",
+                    f"Route point {p+1} is outside the loaded cycling network coverage ({int(sub_start_dist)}m from nearest road/path)",
+                    snap_distance_meters=round(sub_start_dist, 1),
+                    max_snap_distance_meters=MAX_ROUTE_SNAP_DISTANCE_METERS,
+                )
+            if sub_end_dist > MAX_ROUTE_SNAP_DISTANCE_METERS:
+                return region_error(
+                    "unsupported_coordinate",
+                    f"Route point {p+2} is outside the loaded cycling network coverage ({int(sub_end_dist)}m from nearest road/path)",
+                    snap_distance_meters=round(sub_end_dist, 1),
+                    max_snap_distance_meters=MAX_ROUTE_SNAP_DISTANCE_METERS,
+                )
                 
             if p == 0:
                 start_node_dist = sub_start_dist
@@ -2918,20 +2892,47 @@ def get_crossings():
     return jsonify(crossings_list)
 
 _unified_playgrounds_cache = None
+_unified_playgrounds_cache_key = None
+
+
+def _playgrounds_source_version_key():
+    """Return a version tuple reflecting mtime/size of all configured GIS and OSM playground inputs."""
+    paths = [
+        *iter_configured_source_files(UNIFIED_GRAPH_CONFIG, "playgrounds_cache_file", "playgrounds_cache_files"),
+        *(UNIFIED_GRAPH_CONFIG.get("place_cache_files") or []),
+    ]
+    key = []
+    for path in paths:
+        if not path:
+            continue
+        try:
+            st = os.stat(path)
+            key.append((path, st.st_mtime_ns, st.st_size))
+        except OSError:
+            key.append((path, None, None))
+    return tuple(key)
 
 
 def _extract_osm_playgrounds(place_cache_files, existing_results):
-    """Extract named OSM leisure=playground entries and deduplicate near GIS playgrounds."""
+    """Extract named OSM leisure=playground entries and deduplicate near GIS playgrounds.
+
+    Returns (osm_results, had_error).
+    """
     osm_results = []
+    had_error = False
     seen_coords = [(r["lat"], r["lon"]) for r in existing_results]
     for path in place_cache_files:
-        if not path or not os.path.exists(path):
+        if not path:
+            continue
+        if not os.path.exists(path):
+            had_error = True
             continue
         try:
             with open(path, "r") as f:
                 data = json.load(f)
         except Exception as e:
             print(f"Error reading place cache {os.path.basename(path)} for playgrounds: {e}")
+            had_error = True
             continue
         for el in data.get("elements", []):
             tags = el.get("tags") or {}
@@ -2949,22 +2950,35 @@ def _extract_osm_playgrounds(place_cache_files, existing_results):
                 continue
             seen_coords.append((lat, lon))
             osm_results.append({"name": name, "lat": lat, "lon": lon})
-    return osm_results
+    return osm_results, had_error
 
 
 def get_unified_playgrounds():
     """Return merged GIS + OSM playgrounds across the unified Boulder-Broomfield service area."""
-    global _unified_playgrounds_cache
-    if _unified_playgrounds_cache is not None:
+    global _unified_playgrounds_cache, _unified_playgrounds_cache_key
+    source_key = _playgrounds_source_version_key()
+    if _unified_playgrounds_cache is not None and _unified_playgrounds_cache_key == source_key:
         return _unified_playgrounds_cache
 
     from collections import Counter
     results = []
+    had_error = False
+    gis_files = iter_configured_source_files(UNIFIED_GRAPH_CONFIG, "playgrounds_cache_file", "playgrounds_cache_files")
+    gis_features = []
+    for path in gis_files:
+        if not os.path.exists(path):
+            had_error = True
+            continue
+        try:
+            with open(path, "r") as f:
+                gis_features.extend(json.load(f).get("features", []))
+        except Exception as e:
+            print(f"Error reading GIS playgrounds cache {os.path.basename(path)}: {e}")
+            had_error = True
+
     try:
-        data = fetch_playground_data(UNIFIED_GRAPH_ID)
-        features = data.get("features", [])
         playgrounds = []
-        for f in features:
+        for f in gis_features:
             prop = f.get("properties", {})
             geom = f.get("geometry", {})
             if prop.get("PLAYTYPE") == "Park Playground" and geom and geom.get("type") in {"Polygon", "Point"}:
@@ -2994,11 +3008,16 @@ def get_unified_playgrounds():
 
             results.append({"name": display_name, "lat": lat, "lon": lon})
     except Exception as e:
-        print(f"Error loading GIS playgrounds: {e}")
+        print(f"Error processing GIS playgrounds: {e}")
+        had_error = True
 
-    results.extend(_extract_osm_playgrounds(UNIFIED_GRAPH_CONFIG.get("place_cache_files", []), results))
+    osm_playgrounds, osm_error = _extract_osm_playgrounds(UNIFIED_GRAPH_CONFIG.get("place_cache_files", []), results)
+    had_error = had_error or osm_error
+    results.extend(osm_playgrounds)
     results.sort(key=lambda x: x["name"])
-    _unified_playgrounds_cache = results
+    if not had_error:
+        _unified_playgrounds_cache = results
+        _unified_playgrounds_cache_key = source_key
     return results
 
 

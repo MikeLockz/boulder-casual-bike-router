@@ -141,7 +141,9 @@ SCENARIOS = [
         "min_miles": 4.0,
         "max_miles": 9.5,
         "max_busy_road_m": 500.0,
-        "max_unsafe_crossings": 0,
+        # Coal Creek Trail in Erie includes a few unmarked tertiary/collector trail crossings
+        # that are intentionally preserved as crossing_unsafe instead of masked as separated_path.
+        "max_unsafe_crossings": 4,
         "min_quiet_pct": 65.0,
     },
     {

@@ -380,6 +380,59 @@ class MultiRegionContractTests(unittest.TestCase):
         self.assertEqual(decoded["name"], "Standley Lake Library")
         self.assertEqual(decoded["note"], "Erie Community Center, CO")
 
+    def test_private_paved_path_without_bicycle_override_stays_sidewalk(self):
+        private_cart_path = {"highway": "path", "surface": "concrete", "access": "private"}
+        infra_type, _ = router.get_way_class_and_multiplier(private_cart_path, router.DEFAULT_WEIGHTS)
+        self.assertEqual(infra_type, "sidewalk")
+
+        private_with_bike_yes = {"highway": "path", "surface": "concrete", "access": "private", "bicycle": "yes"}
+        infra_type2, _ = router.get_way_class_and_multiplier(private_with_bike_yes, router.DEFAULT_WEIGHTS)
+        self.assertEqual(infra_type2, "separated_path")
+
+    def test_node_grid_index_finds_exact_nearest_node_across_rings(self):
+        g = nx.DiGraph()
+        # Query near (40.0001, -105.0001): far corner of ring 0 vs close node across East-West cell boundary
+        g.add_node("far_same_cell", lat=40.0019, lon=-105.0019)
+        g.add_node("closer_two_cells_east", lat=40.0001, lon=-104.9979)
+        idx = router.NodeGridIndex(g, cell_size=0.002)
+        nearest, _ = idx.find_nearest(40.0001, -105.0001)
+        self.assertEqual(nearest, "closer_two_cells_east")
+
+    def test_update_graph_weights_preserves_arterial_signal_wait_cost(self):
+        g = nx.DiGraph()
+        g.add_edge("a", "b", length=15.0, type="crossing_safe", way_id=None, tags={})
+        g.add_edge("c", "d", length=15.0, type="crossing_safe", way_id=99, tags={})
+        router.update_graph_weights(g, router.DEFAULT_WEIGHTS)
+        self.assertAlmostEqual(g["a"]["b"]["weight"], 15.0 + router.ARTERIAL_SIGNAL_WAIT_METERS, places=2)
+        self.assertAlmostEqual(g["c"]["d"]["weight"], 15.0, places=2)
+
+    def test_invalid_route_weights_return_structured_400(self):
+        response = self.route(
+            (40.015, -105.24),
+            (40.016, -105.239),
+            "boulder",
+            weights={"offstreet_soft_surface": "invalid"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"]["code"], "invalid_weights")
+
+    def test_point_far_from_loaded_network_is_rejected(self):
+        # Inside UNIFIED_SERVICE_BBOX, but far (>1.5km) from every node in our tiny fixture graph
+        response = self.route((39.881, -105.299), (40.016, -105.239))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"]["code"], "unsupported_coordinate")
+
+    def test_arcgis_helper_rejects_error_bodies_and_bad_shapes(self):
+        from unittest.mock import patch
+        with patch("sync_gis_data.request_json", return_value={"error": {"code": 400, "message": "Invalid field"}}):
+            with self.assertRaises(RuntimeError):
+                sync_gis_data.fetch_arcgis_geojson_pages("https://example.invalid/query")
+        with patch("sync_gis_data.request_json", return_value={"unexpected": True}):
+            with self.assertRaises(RuntimeError):
+                sync_gis_data.fetch_arcgis_geojson_pages("https://example.invalid/query")
+        with patch("sync_gis_data.request_json", return_value={"type": "FeatureCollection", "features": []}):
+            self.assertEqual(sync_gis_data.fetch_arcgis_geojson_pages("https://example.invalid/query"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

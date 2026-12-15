@@ -2289,11 +2289,16 @@ function selectInitialRegionFromLocation() {
 function switchRegion(regionId, { manual = false } = {}) {
     if (!regionsConfig[regionId]) {
         if (unifiedRoutingEnabled && regionId === unifiedGraphId) {
-            // Corridor coordinates (e.g. Superior/Louisville/Lafayette) keep the current map area
-            // without clearing active routes or markers.
+            if (unifiedResourcesLoaded) {
+                // Corridor coordinates (e.g. Superior/Louisville/Lafayette) keep the current map area
+                // without clearing active routes or markers.
+                return;
+            }
+            regionId = regionsConfig[activeRegionId] ? activeRegionId : defaultRegionId;
+            if (!regionsConfig[regionId]) return;
+        } else {
             return;
         }
-        return;
     }
     regionSwitchGeneration += 1;
     activeRegionId = regionId;
@@ -2867,11 +2872,11 @@ function prepopulatePoints() {
 
 // Fetch crossings and cache them on load
 async function loadCrossings(generation = regionSwitchGeneration) {
-    const regionId = activeRegionId;
+    const regionId = unifiedRoutingEnabled ? unifiedGraphId : activeRegionId;
     try {
         const response = await fetch(`${API_BASE}/api/crossings?region=${regionId}`);
         const crossings = await response.json();
-        if (generation !== regionSwitchGeneration || regionId !== activeRegionId) return;
+        if (!unifiedRoutingEnabled && (generation !== regionSwitchGeneration || regionId !== activeRegionId)) return;
         allCrossings = crossings;
         console.log(`Loaded ${allCrossings.length} crossing signals for dynamic route display.`);
     } catch (err) {
@@ -2881,7 +2886,7 @@ async function loadCrossings(generation = regionSwitchGeneration) {
 
 // Fetch playgrounds and cache them for the destination suggestion list.
 async function loadPlaygrounds(generation = regionSwitchGeneration) {
-    if (regionsConfig[activeRegionId]?.capabilities?.playgrounds === false) {
+    if (!unifiedRoutingEnabled && regionsConfig[activeRegionId]?.capabilities?.playgrounds === false) {
         playgroundPlaces = [];
         playgroundLoadPromise = Promise.resolve([]);
         return playgroundLoadPromise;
@@ -2889,11 +2894,14 @@ async function loadPlaygrounds(generation = regionSwitchGeneration) {
     if (playgroundPlaces.length) return playgroundPlaces;
     if (playgroundLoadPromise) return playgroundLoadPromise;
 
-    const regionId = activeRegionId;
+    const regionId = unifiedRoutingEnabled ? unifiedGraphId : activeRegionId;
     playgroundLoadPromise = fetch(`${API_BASE}/api/playgrounds?region=${regionId}`)
         .then(response => response.json())
         .then(playgrounds => {
-            if (generation !== regionSwitchGeneration || regionId !== activeRegionId) return [];
+            if (!unifiedRoutingEnabled && (generation !== regionSwitchGeneration || regionId !== activeRegionId)) {
+                playgroundLoadPromise = null;
+                return [];
+            }
             playgroundPlaces = playgrounds.map((pg, index) => ({
                 id: pg.id || `playground-${index}`,
                 name: pg.name,
