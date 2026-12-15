@@ -13,7 +13,7 @@ import networkx as nx
 GRAPH_CACHE_FORMAT_VERSION = 1
 
 # GRAPH_BUILD_VERSION should be bumped whenever the graph building or weighting logic in app.py changes.
-GRAPH_BUILD_VERSION = 14
+GRAPH_BUILD_VERSION = 15
 DEFAULT_BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS = "5.0"
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -200,6 +200,10 @@ def get_cache_dir():
 def get_cache_path(region_id):
     """Get absolute path to the cached bundle file for a region."""
     return os.path.join(get_cache_dir(), f"{region_id}.graph-cache.pkl")
+
+def get_rust_cache_path(region_id):
+    """Get absolute path to the Rust binary cached graph file for a region."""
+    return os.path.join(get_cache_dir(), f"{region_id}.graph-cache.bin")
 
 SOURCE_FILE_GROUPS = [
     ("osm_cache_file", "osm_cache_files"),
@@ -402,14 +406,20 @@ def load_graph_bundle(region_id, region_config, weights):
     return bundle, "hit"
 
 def invalidate_graph_cache(region_id):
-    """Proactively remove the cached bundle for a region."""
-    cache_path = get_cache_path(region_id)
-    if os.path.exists(cache_path):
-        try:
-            os.remove(cache_path)
-            print(f"[Cache] Proactively invalidated cache file: {cache_path}")
-            return True, "invalidated"
-        except Exception as e:
-            print(f"[Cache] Failed to delete cache file {cache_path}: {e}")
-            return False, str(e)
+    """Proactively remove cached bundle files (.pkl and .bin) for a region."""
+    removed_any = False
+    errors = []
+    for cache_path in (get_cache_path(region_id), get_rust_cache_path(region_id)):
+        if os.path.exists(cache_path):
+            try:
+                os.remove(cache_path)
+                print(f"[Cache] Proactively invalidated cache file: {cache_path}")
+                removed_any = True
+            except Exception as e:
+                print(f"[Cache] Failed to delete cache file {cache_path}: {e}")
+                errors.append(str(e))
+    if errors:
+        return False, "; ".join(errors)
+    if removed_any:
+        return True, "invalidated"
     return False, "no_cache_to_invalidate"

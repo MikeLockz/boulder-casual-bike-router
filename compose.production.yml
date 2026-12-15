@@ -33,8 +33,10 @@ services:
     tmpfs: ['/tmp:size=64m,mode=1777']
     volumes:
       - /srv/lockdev-apps/data/colorado-bike-map/graphs:/app/.cache/graphs
+      - /etc/lockdev-apps/colorado-bike-map/analytics-summary-token:/run/secrets/colorado-bike-map-analytics-token:ro
     environment:
       POCKETBASE_URL: http://pocketbase:8090
+      ANALYTICS_SUMMARY_TOKEN_FILE: /run/secrets/colorado-bike-map-analytics-token
       BACKEND_DEBUG: '0'
       BACKEND_RELOAD: '0'
     networks: [private, metrics]

@@ -46,7 +46,13 @@ pb_data/
 backend/.graph_cache/
 .docker-data/
 *.graph-cache.pkl
+*.graph-cache.bin
 *.tmp
+
+# Rust routing engine build artifacts
+rust/bike_routing_core/target/
+backend/bike_routing_core*.so
+backend/bike_routing_core*.dylib
 
 # Front Range OSM/GIS data blobs (fetched via tools/data_bundle.py from backend/data_bundle.json)
 backend/*_data.json

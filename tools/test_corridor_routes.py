@@ -21,7 +21,7 @@ import json
 DEFAULT_API_BASE = os.environ.get("ROUTER_API_BASE", "http://localhost:8081/api")
 
 
-def post_route(api_base, start, end, waypoints=None, region="front_range"):
+def post_route(api_base, start, end, waypoints=None, region="front_range", weights=None):
     payload = {
         "start_lat": start[0],
         "start_lon": start[1],
@@ -30,6 +30,8 @@ def post_route(api_base, start, end, waypoints=None, region="front_range"):
         "waypoints": waypoints or [],
         "region": region,
     }
+    if weights is not None:
+        payload["weights"] = weights
     req = urllib.request.Request(
         f"{api_base.rstrip('/')}/route",
         data=json.dumps(payload).encode("utf-8"),
@@ -61,6 +63,8 @@ def summarize_route(data):
     sep_m = by_type.get("separated_path", 0.0)
     quiet_m = sep_m + by_type.get("residential", 0.0) + by_type.get("sharrow_minor", 0.0) + by_type.get("crossing_safe", 0.0)
     busy_road_m = by_type.get("busy_undesignated", 0.0) + by_type.get("busy_with_sharrow", 0.0) + by_type.get("sidewalk_forced", 0.0)
+    coords = [pt for seg in segments for pt in (seg.get("coords") or [])]
+    lats = [pt[0] for pt in coords]
     return {
         "total_m": total_m,
         "miles": total_m / 1609.344,
@@ -71,6 +75,9 @@ def summarize_route(data):
         "unsafe_crossings": unsafe_crossings,
         "by_type": by_type,
         "names": street_names,
+        "min_lat": min(lats) if lats else None,
+        "max_lat": max(lats) if lats else None,
+        "coords": coords,
     }
 
 
@@ -210,6 +217,31 @@ SCENARIOS = [
         "min_quiet_pct": 85.0,
         "min_sep_pct": 75.0,
     },
+    {
+        "name": "Broomfield West of Sheridan -> Broadlands East Park (North Sheridan Street Crossing)",
+        "start": (39.9315, -105.0615),
+        "end": (39.954637, -105.025471),
+        "max_miles": 4.0,
+        "max_busy_road_m": 150.0,
+        "max_unsafe_crossings": 0,
+        "min_quiet_pct": 85.0,
+        "min_lat": 39.9295,
+        "require_initial_north": True,
+        "require_sheridan_crossing_north_of": 39.9350,
+    },
+    {
+        "name": "Broomfield West of Sheridan -> Broadlands East Park (Trail-Preferring Weights)",
+        "start": (39.9315, -105.0615),
+        "end": (39.954637, -105.025471),
+        "weights": {"separated_path": 0.1, "offstreet_multiuse": 0.3},
+        "max_miles": 4.0,
+        "max_busy_road_m": 150.0,
+        "max_unsafe_crossings": 0,
+        "min_quiet_pct": 85.0,
+        "min_lat": 39.9295,
+        "require_initial_north": True,
+        "require_sheridan_crossing_north_of": 39.9350,
+    },
 ]
 
 
@@ -221,7 +253,13 @@ def main():
     failures = []
     for sc in SCENARIOS:
         try:
-            data = post_route(args.api_base, sc["start"], sc["end"], sc.get("waypoints"))
+            data = post_route(
+                args.api_base,
+                sc["start"],
+                sc["end"],
+                sc.get("waypoints"),
+                weights=sc.get("weights"),
+            )
         except Exception as exc:
             print(f"[FAIL] {sc['name']}: request error: {exc}")
             failures.append(sc["name"])
@@ -243,6 +281,31 @@ def main():
             errs.append(f"sep_pct={s['sep_pct']:.1f}% < {sc['min_sep_pct']}%")
         if "min_quiet_pct" in sc and s["quiet_pct"] < sc["min_quiet_pct"]:
             errs.append(f"quiet_pct={s['quiet_pct']:.1f}% < {sc['min_quiet_pct']}%")
+        if "min_lat" in sc and s["min_lat"] is not None and s["min_lat"] < sc["min_lat"]:
+            errs.append(f"detoured south: min_lat={s['min_lat']:.5f} < {sc['min_lat']:.5f}")
+        if sc.get("require_initial_north"):
+            # Verify the first ~400m of travel advances north rather than backtracking south
+            dist_so_far = 0.0
+            probe_lat = None
+            start_lat = s["coords"][0][0] if s["coords"] else sc["start"][0]
+            for seg in data.get("segments", []):
+                dist_so_far += float(seg.get("length") or 0.0)
+                seg_coords = seg.get("coords") or []
+                if seg_coords and dist_so_far >= 350.0:
+                    probe_lat = seg_coords[-1][0]
+                    break
+            if probe_lat is None or probe_lat <= start_lat:
+                errs.append(f"did not head north initially: start_lat={start_lat:.5f}, probe_lat={probe_lat}")
+        if "require_sheridan_crossing_north_of" in sc:
+            min_cross_lat = sc["require_sheridan_crossing_north_of"]
+            sheridan_crossings = [
+                seg for seg in data.get("segments", [])
+                if "sheridan" in (seg.get("name") or "").lower()
+                and seg.get("type") == "crossing_safe"
+                and (seg.get("coords") or [[0.0]])[0][0] >= min_cross_lat
+            ]
+            if not sheridan_crossings:
+                errs.append(f"missing safe Sheridan street crossing north of lat={min_cross_lat:.4f}")
         for forbidden in sc.get("forbid_street_substr", []):
             # Allow synthetic crossings named "<Street> Crossing", reject riding along the arterial itself
             riding_forbidden = [

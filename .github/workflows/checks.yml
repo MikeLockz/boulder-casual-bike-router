@@ -24,10 +24,12 @@ jobs:
           node-version: '24.22.3'
       - name: Install frozen production dependencies
         run: python -m pip install --require-hashes -r requirements.production.txt
+      - name: Run Rust routing engine unit tests
+        run: cargo test --manifest-path rust/bike_routing_core/Cargo.toml --locked
       - name: Run graph, ownership and bounded-metrics tests
         env:
           PYTHONPATH: backend:.
-        run: python -m unittest backend.test_graph_cache backend.test_multi_region backend.test_guest_route_ownership backend.test_metrics backend.test_data_bundle -v
+        run: python -m unittest backend.test_graph_cache backend.test_multi_region backend.test_guest_route_ownership backend.test_metrics backend.test_data_bundle backend.test_rust_engine -v
       - name: Check web syntax and household identity boundaries
         run: |
           node --check frontend/app.js

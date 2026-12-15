@@ -368,7 +368,7 @@ function fallbackLocalRendering() {
     const slidersContainer = document.getElementById("sliders-container");
     if (slidersContainer) {
         const fallbacks = [
-            { key: "separated_path", name: "Separated Paths", desc: "Multi-use paths, greenways, cycletracks", icon: "fa-leaf", min: 0.1, max: 2.0, step: 0.1, val: 0.5 },
+            { key: "separated_path", name: "Separated Paths", desc: "Multi-use paths, greenways, cycletracks", icon: "fa-leaf", min: 0.3, max: 2.0, step: 0.1, val: 0.5 },
             { key: "sharrow_minor", name: "Quiet Streets (Sharrows)", desc: "Quiet streets with shared lane markings", icon: "fa-shield", min: 0.5, max: 5.0, step: 0.1, val: 1.5 },
             { key: "residential", name: "Residential Streets", desc: "Quiet side streets without designations", icon: "fa-house", min: 0.5, max: 5.0, step: 0.1, val: 0.7 },
             { key: "sidewalk", name: "Sidewalk Routing", desc: "Separate sidewalks, pedestrian ways, slow speed", icon: "fa-walking", min: 1.0, max: 10.0, step: 0.5, val: 2.0 },
@@ -378,9 +378,9 @@ function fallbackLocalRendering() {
             { key: "sidewalk_forced", name: "Sidewalk on 4+ Lanes", desc: "Forced sidewalk walk on 4+ lane roads", icon: "fa-ban", min: 2.0, max: 20.0, step: 1.0, val: 6.0 },
             { key: "crossing_safe", name: "Safe Crossings", desc: "Signalized, beacon-flashing, or bike crossings", icon: "fa-traffic-light", min: 0.5, max: 3.0, step: 0.1, val: 1.0 },
             { key: "crossing_unsafe", name: "Unsignalized Crossings", desc: "Unmarked or non-signalized busy street crossings", icon: "fa-triangle-exclamation", min: 1.0, max: 10.0, step: 0.5, val: 6.0 },
-            { key: "stress_low", name: "Low Stress Modifier", desc: "Additional multiplier applied to low stress roads", icon: "fa-heart-circle-check", min: 0.1, max: 1.5, step: 0.1, val: 0.7 },
+            { key: "stress_low", name: "Low Stress Modifier", desc: "Additional multiplier applied to low stress roads", icon: "fa-heart-circle-check", min: 0.5, max: 1.5, step: 0.1, val: 0.7 },
             { key: "stress_high", name: "High Stress Modifier", desc: "Additional penalty applied to high stress roads", icon: "fa-circle-exclamation", min: 1.0, max: 10.0, step: 0.5, val: 2.0 },
-            { key: "offstreet_multiuse", name: "Multi-Use Path Modifier", desc: "Additional multiplier applied to off-street paths", icon: "fa-tree-city", min: 0.1, max: 1.5, step: 0.1, val: 0.8 },
+            { key: "offstreet_multiuse", name: "Multi-Use Path Modifier", desc: "Additional multiplier applied to off-street paths", icon: "fa-tree-city", min: 0.5, max: 1.5, step: 0.1, val: 0.8 },
             { key: "ebike_restricted", name: "E-Bike Prohibited Penalty", desc: "Additional penalty applied if e-bikes are prohibited", icon: "fa-bolt-lightning", min: 1.0, max: 10.0, step: 0.5, val: 1.0 }
         ];
         slidersContainer.innerHTML = "";
