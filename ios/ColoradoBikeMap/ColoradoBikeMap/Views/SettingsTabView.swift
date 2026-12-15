@@ -137,37 +137,64 @@ struct SettingsTabView: View {
         }
     }
 
+    private var selectedRegionName: String {
+        viewModel.routingRegions.first(where: { $0.id == viewModel.activeRegionId })?.name ?? "Select Region"
+    }
+
     private var regionSection: some View {
         settingsGroup(title: "ROUTING REGION") {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    Image(systemName: "map.fill")
-                        .foregroundColor(.primaryMint)
-                        .frame(width: 24)
-
-                    Text("Region")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.onSurface)
-
-                    Spacer()
-
-                    Picker("Region", selection: Binding(
-                        get: { viewModel.activeRegionId },
-                        set: { viewModel.setActiveRegion($0) }
-                    )) {
-                        ForEach(viewModel.routingRegions) { region in
-                            Text(region.name).tag(region.id)
+                Menu {
+                    ForEach(viewModel.routingRegions) { region in
+                        Button {
+                            viewModel.setActiveRegion(region.id)
+                        } label: {
+                            if region.id == viewModel.activeRegionId {
+                                Label(region.name, systemImage: "checkmark")
+                            } else {
+                                Text(region.name)
+                            }
                         }
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .tint(.primaryMint)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "map.fill")
+                            .foregroundColor(.primaryMint)
+                            .frame(width: 24)
+
+                        Text("Region")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.onSurface)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        Spacer(minLength: 12)
+
+                        HStack(spacing: 6) {
+                            Text(selectedRegionName)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.primaryMint)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .minimumScaleFactor(0.85)
+
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.primaryMint)
+                                .fixedSize()
+                        }
+                        .layoutPriority(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(Color.surfaceElevated)
+                    .cornerRadius(10)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(Color.surfaceElevated)
-                .cornerRadius(10)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Region")
+                .accessibilityValue(selectedRegionName)
 
                 Text("Routes stay inside one region. This choice resets on a cold app launch.")
                     .font(.system(size: 12))

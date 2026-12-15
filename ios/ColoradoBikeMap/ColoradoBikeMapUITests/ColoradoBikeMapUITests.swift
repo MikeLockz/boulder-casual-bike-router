@@ -34,6 +34,81 @@ final class ColoradoBikeMapUITests: XCTestCase {
     }
 
     @MainActor
+    func testRoutingRegionMenuHandlesMediumLongName() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let settingsTab = app.buttons["Settings"]
+        XCTAssertTrue(settingsTab.waitForExistence(timeout: 10))
+        settingsTab.tap()
+
+        let regionButton = app.buttons["Region"]
+        XCTAssertTrue(regionButton.waitForExistence(timeout: 10))
+        regionButton.tap()
+
+        let longRegionOption = app.buttons["Louisville & Lafayette"]
+        XCTAssertTrue(longRegionOption.waitForExistence(timeout: 5))
+        longRegionOption.tap()
+
+        XCTAssertEqual(regionButton.value as? String, "Louisville & Lafayette")
+        XCTAssertLessThanOrEqual(regionButton.frame.height, 60)
+
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "SettingsRoutingRegionLongName"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
+    func testPlaygroundListFiltersBySelectedRegion() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let useLocationButton = app.buttons["Use My Current Location"]
+        if useLocationButton.waitForExistence(timeout: 3) {
+            useLocationButton.tap()
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let allowWhileUsing = springboard.buttons["Allow While Using App"]
+            let allowOnce = springboard.buttons["Allow Once"]
+            if allowWhileUsing.waitForExistence(timeout: 3) {
+                allowWhileUsing.tap()
+            } else if allowOnce.waitForExistence(timeout: 2) {
+                allowOnce.tap()
+            }
+        }
+
+        let openSearchButton = app.buttons["Open route search"]
+        XCTAssertTrue(openSearchButton.waitForExistence(timeout: 10))
+        openSearchButton.tap()
+
+        let regionMenuButton = app.buttons["Switch map area"]
+        XCTAssertTrue(regionMenuButton.waitForExistence(timeout: 10))
+        regionMenuButton.tap()
+
+        let llOption = app.buttons["Louisville & Lafayette"]
+        XCTAssertTrue(llOption.waitForExistence(timeout: 5))
+        llOption.tap()
+
+        let playgroundButton = app.buttons["Choose playground destination"]
+        XCTAssertTrue(playgroundButton.waitForExistence(timeout: 5))
+        playgroundButton.tap()
+
+        let heritagePark = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Heritage Park Playground")).firstMatch
+        XCTAssertTrue(heritagePark.waitForExistence(timeout: 10))
+
+        let boulderPark = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Arapahoe Ridge Park")).firstMatch
+        XCTAssertFalse(boulderPark.exists)
+
+        let broomfieldPark = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Broadlands East Park")).firstMatch
+        XCTAssertFalse(broomfieldPark.exists)
+
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "RoutePlannerPlaygroundsFiltered"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
     func testLaunchPerformance() throws {
         // This measures how long it takes to launch your application.
         measure(metrics: [XCTApplicationLaunchMetric()]) {
