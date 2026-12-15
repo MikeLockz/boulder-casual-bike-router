@@ -88,15 +88,15 @@ def atomic_json_write(path, data):
     os.chmod(path, 0o644)
 
 
-def compact_osm_element(element):
-    """Strip non-routing fields while keeping full topology and tags intact."""
+def compact_osm_element(element, precision=6):
+    """Strip non-routing fields and round coordinates to ~0.1m while keeping topology and tags intact."""
     el_type = element.get("type")
     if el_type == "node":
         compact = {
             "type": "node",
             "id": element["id"],
-            "lat": element["lat"],
-            "lon": element["lon"],
+            "lat": round(float(element["lat"]), precision),
+            "lon": round(float(element["lon"]), precision),
         }
         tags = element.get("tags")
         if tags:

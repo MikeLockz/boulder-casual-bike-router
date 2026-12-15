@@ -1,0 +1,27 @@
+{
+  "version": "2026-12-15",
+  "tag": "front-range-data-2026-12-15",
+  "asset": "front-range-data-2026-12-15.tar.zst",
+  "url": "https://github.com/MikeLockz/boulder-casual-bike-router/releases/download/front-range-data-2026-12-15/front-range-data-2026-12-15.tar.zst",
+  "sha256": "ab688b2660664cc0d972e328b22a22b53aec43557dc1dcf25e2b2014a52797be",
+  "compressed_bytes": 9755969,
+  "uncompressed_bytes": 110655681,
+  "files": {
+    "boulder_bike_offstreet_data.json": "ba668a6b67081ab607399f18b8353d68c20210eca81a7defbf06e478ea8c75dd",
+    "boulder_bike_stress_data.json": "ce15b50e27321b4245ddd926104673edd0fbf762c37709de43daa610830ca7ea",
+    "boulder_county_bike_offstreet_data.json": "1108b4d910c868dabe5da1fda7b864df26ec7ce5cd81a498f18c9bdf5df71336",
+    "boulder_county_bike_stress_data.json": "7800208fcf8db4dec174eaf467a9cecd2ae5c06b2c42abf4b110afc3772f8235",
+    "boulder_osm_data.json": "3add7d049754ee707abbfe1fae4e6ca5464e95dad0f46803686fdef89e00c31b",
+    "boulder_place_osm_data.json": "6ed9142d7b7c74e4097dad42e5c0da1d6e4f943affb3b719032f430b10f07b23",
+    "boulder_playground_data.json": "c320869eccea6038647d9825889db7c2893040a83c2b225eeec163605dafd1ec",
+    "broomfield_bike_offstreet_data.json": "48e964f14aaa6e277b1b48f34da6485b11f6f117a82e5d631233e9fddb1ded22",
+    "broomfield_bike_stress_data.json": "6c8ea8bca0a42a7f3fc1b552d6dae30c48ddb89616ba4ede7aa63fabedf632c9",
+    "broomfield_osm_data.json": "ff08702fef513ec3809e09653391409fdc2428932cb24d688980b3461b21005e",
+    "broomfield_place_osm_data.json": "e47b04f0472aa9a4f9201f9b4b54616d86d527ccf76c1ed49341ec6efb4617d6",
+    "broomfield_playground_data.json": "4670898181f0661e33b438dc322f203ce8778a1ec41d017f3736489f77d53cf5",
+    "corridor_place_osm_data.json": "bb04aeb40653eb37f36f3fb5b740909fb21aabad73bd4c91c6fc0405ff1dc58a",
+    "drcog_bike_offstreet_data.json": "e617a9e6e9c2e214ca8d822b1b88d93febffade346bd3d8d88699e62a0b40c70",
+    "drcog_bike_stress_data.json": "df30d80dc0b0822bb0ff0053a035da5e3d12b9fc97ff623ae3c9b99d322ab3cb",
+    "front_range_corridor_osm_data.json": "111a8521eb97efa1efb393bf175fb6eb906532d9f3a8828f2e1455bf5b208a54"
+  }
+}

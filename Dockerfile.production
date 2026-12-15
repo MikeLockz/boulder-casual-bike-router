@@ -1,8 +1,18 @@
+FROM python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535 AS data-bundle
+WORKDIR /bundle
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends zstd \
+    && rm -rf /var/lib/apt/lists/*
+COPY backend/data_bundle.json ./data_bundle.json
+COPY tools/data_bundle.py ./data_bundle.py
+RUN python3 ./data_bundle.py fetch --manifest ./data_bundle.json --dest /data
+
 FROM python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535
 WORKDIR /app
 COPY requirements.production.txt ./requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 COPY backend/ ./backend/
+COPY --from=data-bundle /data/ ./backend/
 RUN mkdir -p /app/.cache/graphs && chown -R 10001:10001 /app/.cache
 USER 10001:10001
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 GRAPH_CACHE_DIR=/app/.cache/graphs
