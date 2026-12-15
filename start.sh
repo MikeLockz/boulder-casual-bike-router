@@ -7,6 +7,9 @@ echo "============================================="
 echo "   Starting Boulder Casual Bike Router       "
 echo "============================================="
 
+# Ensure Front Range OSM/GIS data bundle is present and verified
+./venv/bin/python3 tools/data_bundle.py fetch || exit 1
+
 # Start backend
 export BACKEND_DEBUG=1
 export BACKEND_RELOAD=1

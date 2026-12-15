@@ -87,28 +87,101 @@ def iter_line_coordinates(geometry):
         yield from geometry.get("coordinates", [])
 
 
+def _round_coord_pair(pt, precision=6):
+    return [round(float(pt[0]), precision), round(float(pt[1]), precision)]
+
+
 def round_geometry_coords(geometry, precision=6):
-    """Round coordinate pairs to ~0.1m precision to keep committed GIS caches lean."""
+    """Round coordinate pairs to ~0.1m precision to keep GIS caches lean."""
     if not geometry:
         return geometry
     gtype = geometry.get("type")
     coords = geometry.get("coordinates")
     if gtype == "Point" and isinstance(coords, list) and len(coords) >= 2:
-        return {"type": "Point", "coordinates": [round(float(coords[0]), precision), round(float(coords[1]), precision)]}
+        return {"type": "Point", "coordinates": _round_coord_pair(coords, precision)}
     if gtype == "LineString" and isinstance(coords, list):
         return {
             "type": "LineString",
-            "coordinates": [[round(float(pt[0]), precision), round(float(pt[1]), precision)] for pt in coords if len(pt) >= 2],
+            "coordinates": [_round_coord_pair(pt, precision) for pt in coords if len(pt) >= 2],
         }
     if gtype == "MultiLineString" and isinstance(coords, list):
         return {
             "type": "MultiLineString",
             "coordinates": [
-                [[round(float(pt[0]), precision), round(float(pt[1]), precision)] for pt in line if len(pt) >= 2]
+                [_round_coord_pair(pt, precision) for pt in line if len(pt) >= 2]
                 for line in coords
             ],
         }
+    if gtype == "Polygon" and isinstance(coords, list):
+        return {
+            "type": "Polygon",
+            "coordinates": [
+                [_round_coord_pair(pt, precision) for pt in ring if len(pt) >= 2]
+                for ring in coords
+            ],
+        }
+    if gtype == "MultiPolygon" and isinstance(coords, list):
+        return {
+            "type": "MultiPolygon",
+            "coordinates": [
+                [
+                    [_round_coord_pair(pt, precision) for pt in ring if len(pt) >= 2]
+                    for ring in polygon
+                ]
+                for polygon in coords
+            ],
+        }
     return geometry
+
+
+BOULDER_KEEP_PROPERTIES = {
+    "boulder_bike_stress_data.json": (
+        "BIKESTRESS",
+        "FACILITYTYPE",
+        "SOURCE_PRIORITY",
+        "SOURCE_REGION",
+    ),
+    "boulder_bike_offstreet_data.json": (
+        "FACILITYTYPE",
+        "BICYCLES",
+        "EBIKE",
+        "COMFORT_CLASS",
+        "SOURCE_PRIORITY",
+        "SOURCE_REGION",
+    ),
+    "boulder_playground_data.json": (
+        "OBJECTID",
+        "GLOBALID",
+        "PROPNAME",
+        "NAME",
+        "PLAYTYPE",
+        "SOURCE_REGION",
+    ),
+}
+
+
+def slim_boulder_dataset(filename, data, precision=6):
+    """Strip unused ArcGIS metadata and round coordinates on City of Boulder GeoJSON."""
+    keep_keys = BOULDER_KEEP_PROPERTIES.get(os.path.basename(filename))
+    if not keep_keys or not isinstance(data, dict):
+        return data
+    slim_features = []
+    for feature in data.get("features", []):
+        props = feature.get("properties") or {}
+        slim_props = {key: props[key] for key in keep_keys if key in props and props[key] is not None}
+        if "SOURCE_REGION" not in slim_props:
+            slim_props["SOURCE_REGION"] = "boulder"
+        if "SOURCE_PRIORITY" in keep_keys and "SOURCE_PRIORITY" not in slim_props:
+            slim_props["SOURCE_PRIORITY"] = SOURCE_PRIORITY_CITY
+        slim_features.append({
+            "type": "Feature",
+            "geometry": round_geometry_coords(feature.get("geometry"), precision=precision),
+            "properties": slim_props,
+        })
+    result = {"type": "FeatureCollection", "features": slim_features}
+    if isinstance(data.get("metadata"), dict):
+        result["metadata"] = data["metadata"]
+    return result
 
 
 def validate_line_collection(features, label="GIS dataset"):
@@ -200,8 +273,7 @@ def normalize_broomfield_trail(feature):
     facility_type = facility_types.get(trail_type.lower())
     if facility_type is None:
         return None
-    normalized = dict(properties)
-    normalized.update({
+    normalized = {
         "FACILITYTYPE": facility_type,
         "BICYCLES": "Yes",
         "EBIKE": "Yes",
@@ -211,7 +283,7 @@ def normalize_broomfield_trail(feature):
         "SOURCE_TRAIL_TYPE": trail_type,
         "SOURCE_SURFACE_TYPE": surface_type,
         "COMFORT_CLASS": "soft_surface" if "soft" in surface_type.lower() else "hard_surface",
-    })
+    }
     return {
         "type": "Feature",
         "id": feature.get("id"),
@@ -809,6 +881,7 @@ def sync_boulder(backend_dir, replaced_regions):
         data = request_json(url)
         if not data.get("features"):
             raise ValueError(f"{filename} returned no features")
+        data = slim_boulder_dataset(filename, data)
         atomic_json_write(os.path.join(backend_dir, filename), data)
         if filename in ["boulder_bike_stress_data.json", "boulder_bike_offstreet_data.json"]:
             replaced_regions.add("boulder")

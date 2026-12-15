@@ -47,3 +47,6 @@ backend/.graph_cache/
 .docker-data/
 *.graph-cache.pkl
 *.tmp
+
+# Front Range OSM/GIS data blobs (fetched via tools/data_bundle.py from backend/data_bundle.json)
+backend/*_data.json

@@ -1,3 +1,12 @@
+FROM python:3.11-slim AS data-bundle
+WORKDIR /bundle
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends zstd \
+    && rm -rf /var/lib/apt/lists/*
+COPY backend/data_bundle.json ./data_bundle.json
+COPY tools/data_bundle.py ./data_bundle.py
+RUN python3 ./data_bundle.py fetch --manifest ./data_bundle.json --dest /data
+
 FROM python:3.11-slim
 
 WORKDIR /app
@@ -11,8 +20,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the backend source files and pre-seeded cache files
+# Copy the backend source files and verified Front Range data bundle
 COPY backend/ ./backend/
+COPY --from=data-bundle /data/ ./backend/
 
 RUN groupadd -r -g 10001 appuser && useradd -r -u 10001 -g appuser -s /sbin/nologin appuser \
     && chown -R appuser:appuser /app
