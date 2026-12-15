@@ -124,3 +124,34 @@ This directory contains a suite of CLI tools and test scripts used to build, ins
 
 ### [test_matching.py](file:///Users/mbp/.gemini/antigravity/scratch/boulder-bike-router/tools/test_matching.py)
 * **Purpose:** Runs alignment snapping tests between OSM roads and Boulder GIS Stress data, computing overall matching rates.
+
+---
+
+## 5. Production Load Testing
+
+### [load_test.py](load_test.py)
+* **Purpose:** Zero-dependency (Python 3 stdlib only) stepped concurrency load tester designed to run on-demand from a developer machine on LAN/Tailnet against production (`https://bike.lockdev.com`) or local (`http://localhost:8081`).
+* **Safety:** Runs a `/api/health` pre-flight check, enforces a circuit breaker (aborts further steps if error rate > 5% or p95 > 15s), and tags all requests with `X-Client-Session-Id: loadtest-...` (printing the optional PocketBase SQLite cleanup snippet after non-local runs).
+* **Usage:**
+  ```bash
+  # Direct to lockdev-apps VM 110 over LAN (bypasses Cloudflare/VPS per-IP 429 rate limits) + auto-cleanup
+  python3 tools/load_test.py --target prod-direct --cleanup-prod
+
+  # Through public Cloudflare/VPS edge (tests edge WAF + per-IP rate limiting)
+  python3 tools/load_test.py --target prod
+
+  # Direct over Tailscale when away from home LAN
+  python3 tools/load_test.py --target prod --connect-to 100.97.153.78
+
+  # Short routes only (isolates HTTP + PocketBase analytics write overhead)
+  python3 tools/load_test.py --target prod-direct --profile route-short --steps 1,2,4,8,16 --duration 15 --cleanup-prod
+
+  # Long cross-corridor & multi-waypoint loops (maximizes Rust A* CPU load)
+  python3 tools/load_test.py --target prod-direct --profile route-long --steps 1,2,4,8 --duration 20 --cleanup-prod
+
+  # Mixed realistic traffic and save JSON report for before/after comparisons
+  python3 tools/load_test.py --target prod-direct --profile mixed --json-out /tmp/prod_load_report.json --cleanup-prod
+
+  # Target local Docker stack
+  python3 tools/load_test.py --target local --steps 1,4,8 --duration 10
+  ```
