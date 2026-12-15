@@ -1,10 +1,10 @@
-name: Publish approved Boulder release
+name: Publish approved Colorado Bike Map release
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: boulder-release-${{ github.sha }}
+  group: colorado-bike-map-release-${{ github.sha }}
   cancel-in-progress: false
 jobs:
   release:
@@ -29,8 +29,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "apps-$GITHUB_SHA" --repo MikeLockz/boulder-casual-bike-router >/dev/null 2>&1; then
-            echo 'This immutable release already exists; use Deploy Boulder apps host.'
+          if gh release view "apps-$GITHUB_SHA" --repo MikeLockz/colorado-bike-map >/dev/null 2>&1; then
+            echo 'This immutable release already exists; use Deploy Colorado Bike Map apps host.'
             exit 1
           fi
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
@@ -50,8 +50,8 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: ghcr.io/mikelockz/boulder-casual-bike-router-backend:${{ github.sha }}
-          labels: org.opencontainers.image.source=https://github.com/MikeLockz/boulder-casual-bike-router
+          tags: ghcr.io/mikelockz/colorado-bike-map-backend:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/MikeLockz/colorado-bike-map
       - id: frontend
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -61,8 +61,8 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: ghcr.io/mikelockz/boulder-casual-bike-router-frontend:${{ github.sha }}
-          labels: org.opencontainers.image.source=https://github.com/MikeLockz/boulder-casual-bike-router
+          tags: ghcr.io/mikelockz/colorado-bike-map-frontend:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/MikeLockz/colorado-bike-map
       - id: pocketbase
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -72,24 +72,24 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: ghcr.io/mikelockz/boulder-casual-bike-router-pocketbase:${{ github.sha }}
-          labels: org.opencontainers.image.source=https://github.com/MikeLockz/boulder-casual-bike-router
+          tags: ghcr.io/mikelockz/colorado-bike-map-pocketbase:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/MikeLockz/colorado-bike-map
       - name: Attest backend image
         uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661
         with:
-          subject-name: ghcr.io/mikelockz/boulder-casual-bike-router-backend
+          subject-name: ghcr.io/mikelockz/colorado-bike-map-backend
           subject-digest: ${{ steps.backend.outputs.digest }}
           push-to-registry: true
       - name: Attest frontend image
         uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661
         with:
-          subject-name: ghcr.io/mikelockz/boulder-casual-bike-router-frontend
+          subject-name: ghcr.io/mikelockz/colorado-bike-map-frontend
           subject-digest: ${{ steps.frontend.outputs.digest }}
           push-to-registry: true
       - name: Attest PocketBase image
         uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661
         with:
-          subject-name: ghcr.io/mikelockz/boulder-casual-bike-router-pocketbase
+          subject-name: ghcr.io/mikelockz/colorado-bike-map-pocketbase
           subject-digest: ${{ steps.pocketbase.outputs.digest }}
           push-to-registry: true
       - name: Write release descriptor
@@ -108,7 +108,7 @@ jobs:
           BUNDLE: ${{ steps.manifest.outputs.bundle-path }}
         run: |
           cp "$BUNDLE" release.intoto.jsonl
-          printf 'Boulder source %s. Exact image digests are in the signed release descriptor.\n' "$GITHUB_SHA" > release-notes.txt
+          printf 'Colorado Bike Map source %s. Exact image digests are in the signed release descriptor.\n' "$GITHUB_SHA" > release-notes.txt
           gh release create "apps-$GITHUB_SHA" release.json release.intoto.jsonl \
-            --repo MikeLockz/boulder-casual-bike-router --target "$GITHUB_SHA" \
-            --title "Boulder $GITHUB_SHA" --notes-file release-notes.txt
+            --repo MikeLockz/colorado-bike-map --target "$GITHUB_SHA" \
+            --title "Colorado Bike Map $GITHUB_SHA" --notes-file release-notes.txt

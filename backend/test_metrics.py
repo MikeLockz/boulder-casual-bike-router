@@ -11,10 +11,10 @@ class MetricsTests(unittest.TestCase):
         self.assertGreaterEqual(response.status_code, 400)
         metrics = client.get('/internal/metrics')
         self.assertEqual(metrics.status_code, 200)
-        self.assertIn(b'boulder_route_requests_total{region="invalid"', metrics.data)
-        self.assertIn(b'boulder_http_requests_total{endpoint="route",method="POST"', metrics.data)
-        self.assertIn(b'boulder_graph_ready{region="boulder"}', metrics.data)
-        self.assertIn(b'boulder_graph_ready{region="broomfield"}', metrics.data)
+        self.assertIn(b'colorado_bike_map_route_requests_total{region="invalid"', metrics.data)
+        self.assertIn(b'colorado_bike_map_http_requests_total{endpoint="route",method="POST"', metrics.data)
+        self.assertIn(b'colorado_bike_map_graph_ready{region="boulder"}', metrics.data)
+        self.assertIn(b'colorado_bike_map_graph_ready{region="broomfield"}', metrics.data)
         self.assertNotIn(b'untrusted-coordinate-or-token', metrics.data)
 
     def test_analytics_metrics_bound_labels_and_strip_raw_queries(self):
@@ -55,15 +55,15 @@ class MetricsTests(unittest.TestCase):
         metrics = client.get('/internal/metrics')
         self.assertEqual(metrics.status_code, 200)
         self.assertIn(
-            b'boulder_place_searches_total{auth_mode="guest",outcome="empty",source="other",target="other"}',
+            b'colorado_bike_map_place_searches_total{auth_mode="guest",outcome="empty",source="other",target="other"}',
             metrics.data,
         )
         self.assertIn(
-            b'boulder_analytics_events_total{auth_mode="guest",event_type="official_route_selected",route_type="b180",source="ios"}',
+            b'colorado_bike_map_analytics_events_total{auth_mode="guest",event_type="official_route_selected",route_type="b180",source="ios"}',
             metrics.data,
         )
         self.assertIn(
-            b'boulder_analytics_events_total{auth_mode="guest",event_type="route_rendered",route_type="other",source="web"}',
+            b'colorado_bike_map_analytics_events_total{auth_mode="guest",event_type="route_rendered",route_type="other",source="web"}',
             metrics.data,
         )
         self.assertNotIn(b'1234 Secret Home Address', metrics.data)

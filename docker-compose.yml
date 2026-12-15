@@ -9,11 +9,11 @@ services:
       - ./pb_data:/pb_data
       - ./pb_migrations:/pb_migrations
 
-  boulder-backend:
+  colorado-bike-map-backend:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: boulder-backend-local
+    container_name: colorado-bike-map-backend-local
     ports:
       - "127.0.0.1:3001:3001"
     environment:
@@ -31,13 +31,13 @@ services:
       retries: 30
       start_period: 10s
 
-  boulder-frontend:
+  colorado-bike-map-frontend:
     image: nginx:alpine
-    container_name: boulder-frontend-local
+    container_name: colorado-bike-map-frontend-local
     volumes:
       - ./frontend:/usr/share/nginx/html:ro
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
       - "127.0.0.1:8081:80"
     depends_on:
-      - boulder-backend
+      - colorado-bike-map-backend

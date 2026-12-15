@@ -60,54 +60,54 @@ def get_region_config(region_id):
 
 # No user IDs, coordinates, request URLs or tokens in metrics labels.
 app_metrics_registry = CollectorRegistry()
-route_requests = Counter("boulder_route_requests_total", "Route calculation responses", ["region", "status_class"], registry=app_metrics_registry)
-route_duration = Histogram("boulder_route_duration_seconds", "Route calculation duration", ["region"],
+route_requests = Counter("colorado_bike_map_route_requests_total", "Route calculation responses", ["region", "status_class"], registry=app_metrics_registry)
+route_duration = Histogram("colorado_bike_map_route_duration_seconds", "Route calculation duration", ["region"],
                           buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60), registry=app_metrics_registry)
 http_requests_total = Counter(
-    "boulder_http_requests_total",
+    "colorado_bike_map_http_requests_total",
     "API HTTP responses by bounded endpoint and status class",
     ["endpoint", "method", "status_class"],
     registry=app_metrics_registry,
 )
 http_request_duration = Histogram(
-    "boulder_http_request_duration_seconds",
+    "colorado_bike_map_http_request_duration_seconds",
     "API HTTP request duration by bounded endpoint",
     ["endpoint"],
     buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30),
     registry=app_metrics_registry,
 )
 analytics_events_total = Counter(
-    "boulder_analytics_events_total",
+    "colorado_bike_map_analytics_events_total",
     "First-party route and navigation analytics events",
     ["event_type", "source", "route_type", "auth_mode"],
     registry=app_metrics_registry,
 )
 place_searches_total = Counter(
-    "boulder_place_searches_total",
+    "colorado_bike_map_place_searches_total",
     "Place autocomplete and selection analytics events",
     ["source", "outcome", "target", "auth_mode"],
     registry=app_metrics_registry,
 )
 navigation_sessions_total = Counter(
-    "boulder_navigation_sessions_total",
+    "colorado_bike_map_navigation_sessions_total",
     "Navigation session lifecycle events",
     ["event", "source", "auth_mode"],
     registry=app_metrics_registry,
 )
 navigation_ticks_total = Counter(
-    "boulder_navigation_ticks_total",
+    "colorado_bike_map_navigation_ticks_total",
     "Navigation GPS telemetry ticks received",
     ["source", "status"],
     registry=app_metrics_registry,
 )
 analytics_writes_total = Counter(
-    "boulder_analytics_writes_total",
+    "colorado_bike_map_analytics_writes_total",
     "PocketBase analytics persistence attempts",
     ["collection", "status"],
     registry=app_metrics_registry,
 )
 graph_ready_gauge = Gauge(
-    "boulder_graph_ready",
+    "colorado_bike_map_graph_ready",
     "Whether a routing region graph is ready to serve requests (1=ready, 0=not ready)",
     ["region"],
     registry=app_metrics_registry,
@@ -678,7 +678,7 @@ def fetch_osm_data(region_id):
     """
     
     headers = {
-        "User-Agent": "BoulderCasualBikeRouter/1.0 (contact: support@bouldercasualrouter.local)"
+        "User-Agent": "ColoradoBikeMap/1.0 (contact: support@coloradobikemap.local)"
     }
     response = requests.post(overpass_url, data={"data": overpass_query}, headers=headers)
     response.raise_for_status()
@@ -728,7 +728,7 @@ def fetch_playground_data(region_id):
             
     print(f"Fetching playground data from Open Data portal for {region_id}...")
     headers = {
-        "User-Agent": "BoulderCasualBikeRouter/1.0 (contact: support@bouldercasualrouter.local)"
+        "User-Agent": "ColoradoBikeMap/1.0 (contact: support@coloradobikemap.local)"
     }
     try:
         response = requests.get(url, headers=headers, timeout=30)
@@ -769,7 +769,7 @@ def fetch_stress_data(region_id):
             
     print(f"Fetching bike stress data from Open Data portal for {region_id}...")
     headers = {
-        "User-Agent": "BoulderCasualBikeRouter/1.0 (contact: support@bouldercasualrouter.local)"
+        "User-Agent": "ColoradoBikeMap/1.0 (contact: support@coloradobikemap.local)"
     }
     try:
         response = requests.get(url, headers=headers, timeout=30)
@@ -807,7 +807,7 @@ def fetch_offstreet_data(region_id):
             
     print(f"Fetching bike off-street data from Open Data portal for {region_id}...")
     headers = {
-        "User-Agent": "BoulderCasualBikeRouter/1.0 (contact: support@bouldercasualrouter.local)"
+        "User-Agent": "ColoradoBikeMap/1.0 (contact: support@coloradobikemap.local)"
     }
     try:
         response = requests.get(url, headers=headers, timeout=30)

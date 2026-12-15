@@ -54,7 +54,7 @@ jobs:
         env:
           DOCKERFILE: ${{ matrix.dockerfile }}
           COMPONENT: ${{ matrix.component }}
-        run: docker buildx build --platform linux/amd64 --load -f "$DOCKERFILE" -t "boulder-check:$COMPONENT" .
+        run: docker buildx build --platform linux/amd64 --load -f "$DOCKERFILE" -t "colorado-bike-map-check:$COMPONENT" .
   image-build:
     runs-on: ubuntu-24.04
     needs: [image-build-components]
@@ -84,4 +84,4 @@ jobs:
       - name: Test exact PKCE/callback logic on native Apple silicon
         run: python3 tools/test_household_oauth_core.py
       - name: Compile iOS app and test targets
-        run: xcodebuild -project ios/BoulderBikeRouter/BoulderBikeRouter.xcodeproj -scheme BoulderBikeRouter -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build-for-testing
+        run: xcodebuild -project ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj -scheme ColoradoBikeMap -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build-for-testing

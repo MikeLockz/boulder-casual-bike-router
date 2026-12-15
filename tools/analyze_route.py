@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-analyze_route.py — Boulder Bike Router: Route Analyzer
+analyze_route.py — Colorado Bike Map: Route Analyzer
 
 Builds the routing graph and prints a detailed edge-by-edge breakdown of the
 shortest path between two lat/lon coordinates. Useful for debugging routing

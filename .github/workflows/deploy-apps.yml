@@ -1,4 +1,4 @@
-name: Deploy Boulder apps host
+name: Deploy Colorado Bike Map apps host
 on:
   workflow_dispatch:
     inputs:
@@ -15,12 +15,12 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: boulder-production
+  group: colorado-bike-map-production
   cancel-in-progress: false
 jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
-    environment: boulder-production
+    environment: colorado-bike-map-production
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -42,11 +42,11 @@ jobs:
       - name: Join only the app deployment tailnet identity
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         with:
-          oauth-client-id: ${{ vars.TS_BOULDER_CLIENT_ID }}
-          audience: ${{ vars.TS_BOULDER_AUDIENCE }}
-          tags: tag:boulder-deploy
+          oauth-client-id: ${{ vars.TS_COLORADO_BIKE_MAP_CLIENT_ID }}
+          audience: ${{ vars.TS_COLORADO_BIKE_MAP_AUDIENCE }}
+          tags: tag:colorado-bike-map-deploy
           version: 1.104.7
-          hostname: boulder-deploy-${{ github.run_id }}-${{ github.run_attempt }}
+          hostname: colorado-bike-map-deploy-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify deployment identity network boundaries
         run: |
           python3 - <<'PY'
@@ -67,16 +67,16 @@ jobs:
           PY
       - name: Configure app-scoped SSH credential
         env:
-          SSH_PRIVATE_KEY: ${{ secrets.BOULDER_DEPLOY_SSH_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.BOULDER_DEPLOY_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.COLORADO_BIKE_MAP_DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.COLORADO_BIKE_MAP_DEPLOY_KNOWN_HOSTS }}
         run: |
           install -d -m 700 "$HOME/.ssh"
-          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/boulder_deploy"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/colorado_bike_map_deploy"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          chmod 600 "$HOME/.ssh/boulder_deploy" "$HOME/.ssh/known_hosts"
-      - name: Request the fixed root-owned Boulder dispatcher
+          chmod 600 "$HOME/.ssh/colorado_bike_map_deploy" "$HOME/.ssh/known_hosts"
+      - name: Request the fixed root-owned Colorado Bike Map dispatcher
         run: |
-          ssh -F /dev/null -i "$HOME/.ssh/boulder_deploy" -o IdentitiesOnly=yes \
+          ssh -F /dev/null -i "$HOME/.ssh/colorado_bike_map_deploy" -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes -o HostKeyAlias=lockdev-apps -o ConnectTimeout=15 \
             -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-            deploy-boulder@100.97.153.78 < "$RUNNER_TEMP/descriptor.json"
+            deploy-colorado-bike-map@100.97.153.78 < "$RUNNER_TEMP/descriptor.json"

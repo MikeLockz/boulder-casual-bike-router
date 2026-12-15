@@ -1,13 +1,13 @@
-# Agent Memory: Boulder Bike Router
+# Agent Memory: Colorado Bike Map
 
-Use this file as the first stop in fresh chats. It captures durable context from prior Boulder Bike Router chats plus the current repo state.
+Use this file as the first stop in fresh chats. It captures durable context from prior Colorado Bike Map chats plus the current repo state.
 
 ## Project Identity
 
-- Repo/workspace: `/Users/mbp/.gemini/antigravity/scratch/boulder-bike-router`.
-- GitHub repo discussed in prior chats: `MikeLockz/boulder-casual-bike-router`.
-- Product: Boulder casual cycling router for comfortable routes, safe crossings, playground/loop routing, navigation history, and iOS/web clients.
-- Public production host from prior chats and current iOS code: `https://boulder.lockdev.com`.
+- Repo/workspace: `/Users/mbp/Development/colorado-bike-map`.
+- GitHub repo: `MikeLockz/colorado-bike-map`.
+- Product: Colorado casual cycling router (Front Range / Boulder / Broomfield) for comfortable routes, safe crossings, playground/loop routing, navigation history, and iOS/web clients.
+- Public production host: `https://bike.lockdev.com`.
 - There is a Codex project/thread cluster for this repo. In fresh Codex chats, use `list_threads` with query `boulder` and `read_thread` for recent project memory before relying only on this file.
 
 ## Codex Project History
@@ -34,36 +34,17 @@ Use this file as the first stop in fresh chats. It captures durable context from
 
 - Backend: Flask app in `backend/app.py`, Python 3.11 in Docker, NetworkX routing graph, cached Boulder OSM/GIS JSON files.
 - Web frontend: static Leaflet-style app in `frontend/`, served by nginx in Docker or `python -m http.server` locally.
-- iOS app: Swift/SwiftUI project under `ios/BoulderBikeRouter/`; simulator defaults to `http://localhost:8081`, device/prod defaults to `https://boulder.lockdev.com`.
+- iOS app: Swift/SwiftUI project under `ios/ColoradoBikeMap/`; simulator defaults to `http://localhost:8081`, device/prod defaults to `https://bike.lockdev.com`.
 - Persistence/auth/config: PocketBase `ghcr.io/muchobien/pocketbase:0.39.1`, local data in `./pb_data`, schema in `pb_migrations/`.
 - Local Docker services: `pocketbase` on `8090`, Flask backend on `3001`, nginx frontend on `8081`.
-- nginx proxies `/api/` to `boulder-backend:3001/api/` and `/pb/` to `pocketbase:8090/`.
+- nginx proxies `/api/` to `colorado-bike-map-backend:3001/api/` and `/pb/` to `pocketbase:8090/`.
 
-## Prior Chat Deployment Decisions
+## Deployment Notes
 
-- Target server: NUC10 behind Proxmox, reachable over Tailscale/SSH as `root@100.127.44.82`.
-- Desired deployment style: add containers to existing docker compose stack on the host; build from GitHub source directly, no Docker Hub publishing.
-- Domain: `boulder.lockdev.com`; user handles DNS/ingress routing manually across multiple ingress servers.
-- Traefik labels were expected on service definitions. Prior frontend example used:
-  - `traefik.enable=true`
-  - `traefik.http.middlewares.boulder.compress=true`
-  - `traefik.http.routers.boulder.entrypoints=web,websecure`
-  - `traefik.http.routers.boulder.rule=Host(\`boulder.lockdev.com\`)`
-  - `traefik.http.services.boulder.loadbalancer.server.port=3012`
-  - `com.centurylinklabs.watchtower.enable=true`
-- Backend does not need a separate public domain if nginx frontend proxies `/api/` and `/pb/`; expose one public app host unless a native client must call backend/PocketBase directly.
-- Cert issue history: browser showed `boulder.lockdev.com` as insecure; fix is on ingress/Traefik certificate issuance and DNS/routing, not Flask app code.
-
-## CI/CD
-
-- GitHub Actions workflow: `.github/workflows/deploy.yml`.
-- Trigger: push to `main`.
-- Steps:
-  - `tailscale/github-action@v2` with secrets `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, and tags `tag:deploy`.
-  - `appleboy/ssh-action@v1.0.3` to host `100.127.44.82`, username `root`, key `${{ secrets.SSH_PRIVATE_KEY }}`, script `/opt/boulder-casual-bike-router/update.sh`.
-- Prior chat noted a failed run: `https://github.com/MikeLockz/boulder-casual-bike-router/actions/runs/26962162741`.
-- Tailscale OAuth client setup was a sticking point. The OAuth client needs device auth-key scope permission and should be allowed to use the tag `tag:deploy` in the tailnet ACL/tag owner setup.
-- `update.sh` expects repo at `/opt/boulder-casual-bike-router` and compose working dir `/root/lockdev-home`; it resets local changes, pulls GitHub, then runs `docker compose up -d --build --force-recreate boulder-backend boulder-frontend`.
+- Production host: `lockdev-apps` (VM 110, LAN `192.168.1.46`, Tailscale `100.97.153.78`).
+- Domain: `bike.lockdev.com`; routed through `config/traefik/rules/colorado-bike-map.yml` and `lockdev-infra` / `lockdev-home`.
+- CI/CD workflows: `.github/workflows/checks.yml`, `.github/workflows/release.yml`, `.github/workflows/deploy-apps.yml`, `.github/workflows/service-access-policy.yml`.
+- Production releases publish digest-pinned images to `ghcr.io/mikelockz/colorado-bike-map-{backend,frontend,pocketbase}` and deploy via `deploy-colorado-bike-map@100.97.153.78` (`tag:colorado-bike-map-deploy`, environment `colorado-bike-map-production`).
 
 ## Local Run Commands
 
@@ -77,28 +58,28 @@ Use this file as the first stop in fresh chats. It captures durable context from
 
 ## Xcode, Simulator, And iPhone Runs
 
-- Xcode project: `ios/BoulderBikeRouter/BoulderBikeRouter.xcodeproj`.
-- Scheme: `BoulderBikeRouter`.
-- Open in Xcode: `open ios/BoulderBikeRouter/BoulderBikeRouter.xcodeproj`.
+- Xcode project: `ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj`.
+- Scheme: `ColoradoBikeMap`.
+- Open in Xcode: `open ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj`.
 - Before running the iOS simulator against local services, start the local web/backend stack with `./start.sh` or `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`.
 - Simulator API base URL is compiled as `http://localhost:8081`, so simulator builds should hit the local nginx proxy directly.
-- Physical iPhone/device API base URL is compiled as `https://boulder.lockdev.com`; a real phone will not use Mac `localhost` unless the code's base URL is overridden or changed.
+- Physical iPhone/device API base URL is compiled as `https://bike.lockdev.com`; a real phone will not use Mac `localhost` unless the code's base URL is overridden or changed.
 - List available simulators: `xcrun simctl list devices available`.
 - Always use the `iPhone 17 Pro` simulator for iOS simulator builds and tests unless the user explicitly asks for a different simulator. Verify availability with `simctl` if needed.
 - Current known available simulator names include `iPhone 16`, `iPhone 16 Pro`, `iPhone 16 Pro Max`, and a booted `iPhone 17 Pro`. If a note says `iphone60`, treat it as likely shorthand/typo for the `iPhone 16` simulator and verify with `simctl`.
 - Build for iPhone 17 Pro simulator:
   ```bash
-  xcodebuild -project ios/BoulderBikeRouter/BoulderBikeRouter.xcodeproj -scheme BoulderBikeRouter -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
+  xcodebuild -project ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj -scheme ColoradoBikeMap -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
   ```
 - Run tests on simulator:
   ```bash
-  xcodebuild test -project ios/BoulderBikeRouter/BoulderBikeRouter.xcodeproj -scheme BoulderBikeRouter -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+  xcodebuild test -project ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj -scheme ColoradoBikeMap -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
   ```
 - If the named simulator is unavailable, use a listed device UUID:
   ```bash
-  xcodebuild -project ios/BoulderBikeRouter/BoulderBikeRouter.xcodeproj -scheme BoulderBikeRouter -destination 'platform=iOS Simulator,id=<SIMULATOR-UUID>' build
+  xcodebuild -project ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj -scheme ColoradoBikeMap -destination 'platform=iOS Simulator,id=<SIMULATOR-UUID>' build
   ```
-- For a physical iPhone, use Xcode's device picker, signing team settings, and the `BoulderBikeRouter` scheme. Check that `https://boulder.lockdev.com/api/config` is reachable from the phone before debugging app code.
+- For a physical iPhone, use Xcode's device picker, signing team settings, and the `ColoradoBikeMap` scheme. Check that `https://bike.lockdev.com/api/config` is reachable from the phone before debugging app code.
 
 ## Routing Engine Notes
 
@@ -212,13 +193,13 @@ During backend startup or rebuilds, the server takes time to initialize and cons
 
 - There may be local uncommitted Swift/Xcode changes from the user. Check `git status` before edits and do not revert unrelated files.
 - Prefer small, targeted edits. Backend changes can affect web, iOS, and deployed Docker behavior.
-- After every backend code change, make sure the active local server is actually running the updated code before verification. For local Docker development, use `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --force-recreate boulder-backend`. Verify through `http://localhost:8081/api/...`, because that is the path used by the web app and iOS simulator. If the restart rebuilds routing graphs, wait for `GET /api/health` to return HTTP 200 and confirm every required region is ready.
+- After every backend code change, make sure the active local server is actually running the updated code before verification. For local Docker development, use `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --force-recreate colorado-bike-map-backend`. Verify through `http://localhost:8081/api/...`, because that is the path used by the web app and iOS simulator. If the restart rebuilds routing graphs, wait for `GET /api/health` to return HTTP 200 and confirm every required region is ready.
 - Avoid committing generated local state like Xcode `UserInterfaceState.xcuserstate`, `pb_data/`, logs, or local venv files.
 - For frontend changes, verify at `http://localhost:8081` when practical.
-- For deployment changes, reason through both local `docker-compose.yml` and remote expectations in `update.sh`.
+- For deployment changes, reason through both local `docker-compose.yml` and `compose.production.yml` + `lockdev-infra`.
 
 ## Graph Caching & Development Reloader
-- Caching interface: [graph_cache.py](file:///Users/mbp/.gemini/antigravity/scratch/boulder-bike-router/backend/graph_cache.py).
+- Caching interface: [graph_cache.py](file:///Users/mbp/Development/colorado-bike-map/backend/graph_cache.py).
 - Cache files: mounted at `/app/.cache/graphs/` in Docker from `${GRAPH_CACHE_HOST_DIR:-./.docker-data/graph-cache}` on the host, or stored in `backend/.graph_cache/` for direct Python runs.
 - Gating logic: checks `os.environ.get("WERKZEUG_RUN_MAIN") == "true"` to prevent supervisor/child double initialization of graph building threads.
 - GIS data sync: `sync_gis_data.py` proactively invalidates the cached `.graph-cache.pkl` for modified regions.

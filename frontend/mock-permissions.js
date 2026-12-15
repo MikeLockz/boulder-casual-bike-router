@@ -1,4 +1,4 @@
-// Permissions Mocking Utility for Boulder Casual Bike Router
+// Permissions Mocking Utility for Colorado Bike Map
 // Intercepts and overrides global browser APIs (Geolocation, Device Orientation, Wake Lock)
 // to simulate different permission states based on local storage configurations.
 

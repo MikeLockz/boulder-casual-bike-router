@@ -61,7 +61,7 @@ test('authorized household signup binds a trusted subject', () => {
 test('email fallback cannot link an existing profile without its authenticated session', () => {
     const e = event();
     e.record = record();
-    assert.throws(() => hooks.oauth(e), /existing Boulder profile/);
+    assert.throws(() => hooks.oauth(e), /existing Colorado Bike Map profile/);
     assert.equal(e.proceeded, false);
     e.auth = record();
     hooks.oauth(e);
@@ -78,7 +78,7 @@ test('another user or directory subject cannot take over a linked profile', () =
     assert.throws(() => hooks.oauth(e), /another identity/);
     e.record = record('directory-subject');
     e.auth = {...record(), id: 'different-profile'};
-    assert.throws(() => hooks.oauth(e), /another Boulder profile/);
+    assert.throws(() => hooks.oauth(e), /another Colorado Bike Map profile/);
 });
 
 test('denied groups and unverified email never reach token issuance', () => {

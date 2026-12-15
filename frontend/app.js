@@ -1,4 +1,4 @@
-// Boulder Casual Bike Router
+// Colorado Bike Map
 // Frontend logic using Leaflet.js
 
 // Determine the API base URL dynamically based on dev vs prod environment
@@ -46,9 +46,9 @@ let activePlanMapSource = "planner";
 let playgroundPlaces = [];
 let playgroundLoadPromise = null;
 let currentRouteTitle = "Custom Route";
-const ANALYTICS_SESSION_KEY = "boulder_analytics_session_id";
-const GUEST_INSTALLATION_ID_KEY = "boulder_guest_installation_id";
-const GUEST_TOKEN_KEY = "boulder_guest_token";
+const ANALYTICS_SESSION_KEY = "colorado_bike_map_analytics_session_id";
+const GUEST_INSTALLATION_ID_KEY = "colorado_bike_map_guest_installation_id";
+const GUEST_TOKEN_KEY = "colorado_bike_map_guest_token";
 const OFFICIAL_ROUTES_LAYER_KEY = "show_official_bike_routes_layer";
 let analyticsSessionId = localStorage.getItem(ANALYTICS_SESSION_KEY);
 if (!analyticsSessionId) {
@@ -271,8 +271,8 @@ let DEFAULT_WEIGHTS = {
 };
 
 let SYSTEM_DEFAULT_WEIGHTS = {};
-const ROUTE_TUNING_PROFILES_KEY = "boulder_route_tuning_profiles";
-const ACTIVE_ROUTE_TUNING_PROFILE_KEY = "boulder_active_route_tuning_profile_id";
+const ROUTE_TUNING_PROFILES_KEY = "colorado_bike_map_route_tuning_profiles";
+const ACTIVE_ROUTE_TUNING_PROFILE_KEY = "colorado_bike_map_active_route_tuning_profile_id";
 let routeTuningProfiles = [];
 let activeRouteTuningProfileId = localStorage.getItem(ACTIVE_ROUTE_TUNING_PROFILE_KEY) || "";
 let weightsEditorProfileId = null;
@@ -2296,7 +2296,7 @@ function getRegionForCoords(lat, lon) {
     return null;
 }
 
-function isWithinBoulder(lat, lon) {
+function isWithinServiceArea(lat, lon) {
     return getRegionForCoords(lat, lon) !== null;
 }
 
@@ -3539,7 +3539,7 @@ async function initHouseholdSSO() {
                 let previous = null;
                 try { previous = JSON.parse(localStorage.getItem("pocketbase_auth") || "null"); } catch {}
                 if (linking && (!previous?.token || !previous.record?.id)) {
-                    showAuthError("Sign in to your existing Boulder profile before linking LockDev.");
+                    showAuthError("Sign in to your existing Colorado Bike Map profile before linking LockDev.");
                     return;
                 }
                 buttons.forEach(item => { item.disabled = true; });
@@ -3554,7 +3554,7 @@ async function initHouseholdSSO() {
                         provider: "oidc", scopes: ["openid", "profile", "email", "groups"]
                     });
                     if (linking && data.record?.id !== previous.record.id) {
-                        throw new Error("This LockDev identity belongs to another Boulder profile.");
+                        throw new Error("This LockDev identity belongs to another Colorado Bike Map profile.");
                     }
                     await completeLogin(data);
                 } catch (error) {
@@ -3792,11 +3792,11 @@ function initAuthEventListeners() {
             // Clear authenticated synced routes on logout
             let localRoutes = [];
             try {
-                localRoutes = JSON.parse(localStorage.getItem("boulder_local_routes") || "[]");
+                localRoutes = JSON.parse(localStorage.getItem("colorado_bike_map_local_routes") || "[]");
             } catch (e) {}
             // Keep only unauthenticated (guest) routes (where userId is null) and unsynced ones
             localRoutes = localRoutes.filter(r => r.userId === null && !r.synced);
-            localStorage.setItem("boulder_local_routes", JSON.stringify(localRoutes));
+            localStorage.setItem("colorado_bike_map_local_routes", JSON.stringify(localRoutes));
             const localProfiles = getLocalRouteTuningProfiles(true).filter(profile => profile.userId === null && !profile.synced);
             saveLocalRouteTuningProfiles(localProfiles);
             routeTuningProfiles = localProfiles;
@@ -4499,14 +4499,14 @@ function getStoredAuthSession() {
 
 function getLocalHistoryRoutes() {
     try {
-        return JSON.parse(localStorage.getItem("boulder_local_routes") || "[]");
+        return JSON.parse(localStorage.getItem("colorado_bike_map_local_routes") || "[]");
     } catch (e) {
         return [];
     }
 }
 
 function saveLocalHistoryRoutes(routes) {
-    localStorage.setItem("boulder_local_routes", JSON.stringify(routes));
+    localStorage.setItem("colorado_bike_map_local_routes", JSON.stringify(routes));
 }
 
 function getHistoryRouteTitle(route) {
@@ -4648,7 +4648,7 @@ async function syncPendingRoutes() {
                 }
             });
             
-            localStorage.setItem("boulder_local_routes", JSON.stringify(localRoutes));
+            localStorage.setItem("colorado_bike_map_local_routes", JSON.stringify(localRoutes));
             console.log("[Sync] Batch sync successfully completed.");
             loadHistory();
         } else {
@@ -4699,7 +4699,7 @@ async function loadHistory() {
     
     let localRoutes = [];
     try {
-        localRoutes = JSON.parse(localStorage.getItem("boulder_local_routes") || "[]");
+        localRoutes = JSON.parse(localStorage.getItem("colorado_bike_map_local_routes") || "[]");
     } catch (e) {}
     
     const filteredLocalRoutes = localRoutes.filter(r => {

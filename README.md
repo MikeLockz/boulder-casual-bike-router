@@ -1,4 +1,4 @@
-# Boulder Casual Bike Router
+# Colorado Bike Map
 
 An interactive routing tool for casual cyclists in Boulder and Broomfield, Colorado. Each region has an isolated OpenStreetMap routing graph and optional municipal comfort data.
 
@@ -84,5 +84,5 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 
 The base Compose file keeps reload disabled and persists graph bundles in the host directory `.docker-data/graph-cache`. Production can choose an inspectable host path outside the repository:
 ```bash
-GRAPH_CACHE_HOST_DIR=/root/lockdev-home/data/boulder-graph-cache docker compose up -d --build
+GRAPH_CACHE_HOST_DIR=/root/lockdev-home/data/colorado-bike-map-graph-cache docker compose up -d --build
 ```

@@ -21,7 +21,7 @@ import urllib.request
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BACKEND_DIR = os.path.join(REPO_ROOT, "backend")
 DEFAULT_MANIFEST_PATH = os.path.join(DEFAULT_BACKEND_DIR, "data_bundle.json")
-DEFAULT_REPO = "MikeLockz/boulder-casual-bike-router"
+DEFAULT_REPO = "MikeLockz/colorado-bike-map"
 
 BUNDLE_FILENAMES = (
     "boulder_bike_offstreet_data.json",
@@ -263,7 +263,7 @@ def verify_directory(dest_dir, manifest):
 
 
 def download_file(url, dest_path, timeout=180):
-    req = urllib.request.Request(url, headers={"User-Agent": "BoulderCasualBikeRouterDataBundle/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ColoradoBikeMapDataBundle/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as response, open(dest_path, "wb") as out:
         shutil.copyfileobj(response, out, length=1024 * 1024)
 

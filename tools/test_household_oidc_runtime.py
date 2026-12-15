@@ -27,7 +27,7 @@ def main():
             for path in (ROOT/'pb_hooks').glob('*.js'):shutil.copyfile(path,stage/'hooks'/path.name)
             shutil.copyfile(ROOT/'tools/fixtures/household.pb.js',stage/'hooks/fixture.pb.js')
             shutil.copyfile(ROOT/'tools/fixtures/oidc.py',stage/'oidc.py')
-            (stage/'oidc.json').write_text(json.dumps({'client_id':'boulder-lockdev','client_secret':'fixture-confidential-client-secret-not-for-real-use'}))
+            (stage/'oidc.json').write_text(json.dumps({'client_id':'colorado-bike-map-lockdev','client_secret':'fixture-confidential-client-secret-not-for-real-use'}))
             subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1',
                 '-subj','/CN=authelia.lockdev.com','-addext','subjectAltName=DNS:authelia.lockdev.com',
                 '-keyout',str(stage/'key.pem'),'-out',str(stage/'cert.pem')],capture_output=True,check=True,timeout=30)
@@ -43,10 +43,10 @@ def main():
                 docker('run','-d','--name',pocketbase,'--network',network,'--network-alias','pocketbase','--read-only','--cap-drop','ALL',
                     '--security-opt','no-new-privileges:true','--tmpfs','/tmp:size=32m,mode=1777',
                     '-v',volume+':/pb_data','-v',str(stage/'hooks')+':/pb_hooks:ro',
-                    '-v',str(stage/'oidc.json')+':/run/secrets/boulder-oidc.json:ro',
+                    '-v',str(stage/'oidc.json')+':/run/secrets/colorado-bike-map-oidc.json:ro',
                     '-v',str(stage/'cert.pem')+':/run/secrets/fixture-ca.pem:ro',
-                    '-e','SSL_CERT_FILE=/run/secrets/fixture-ca.pem','-e','BOULDER_TEST_FIXTURE=1',
-                    '-e','BOULDER_HOUSEHOLD_OIDC=1','-e','BOULDER_HOUSEHOLD_PASSWORD_RECOVERY='+recovery,image)
+                    '-e','SSL_CERT_FILE=/run/secrets/fixture-ca.pem','-e','COLORADO_BIKE_MAP_TEST_FIXTURE=1',
+                    '-e','COLORADO_BIKE_MAP_HOUSEHOLD_OIDC=1','-e','COLORADO_BIKE_MAP_HOUSEHOLD_PASSWORD_RECOVERY='+recovery,image)
                 return 'http://pocketbase:8090'
             base=start('1')
             def request(path,body=None,token=None):
@@ -103,7 +103,7 @@ print('OAuth realtime callback passed; record subscriptions denied by name and I
                 assert status==200,('fixture password',status);return data['token']
             def oauth(code,token=None,native=False,create_data=None):
                 return request('/api/collections/users/auth-with-oauth2',{'provider':'oidc','code':code,'codeVerifier':'x'*64,
-                    'redirectURL':'com.lockdev.boulder:/oauth2redirect' if native else 'https://boulder.lockdev.com/pb/api/oauth2-redirect',
+                    'redirectURL':'com.lockdev.coloradobikemap:/oauth2redirect' if native else 'https://bike.lockdev.com/pb/api/oauth2-redirect',
                     'createData':create_data or {}},token)
             assert request('/api/collections/users/records',{'email':'public@fixture.invalid','password':'chosen-fixture-password',
                 'passwordConfirm':'chosen-fixture-password','context':'oauth2'})[0] in [400,403],'Caller spoofed internal OAuth context'

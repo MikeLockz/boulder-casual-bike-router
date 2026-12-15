@@ -13,8 +13,8 @@ for component in ['backend', 'frontend', 'pocketbase']:
     digest = os.environ[component.upper() + '_DIGEST']
     if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
         raise SystemExit('Invalid ' + component + ' image digest')
-    images[component] = 'ghcr.io/mikelockz/boulder-casual-bike-router-' + component + '@' + digest
+    images[component] = 'ghcr.io/mikelockz/colorado-bike-map-' + component + '@' + digest
 Path('release.json').write_text(json.dumps({
-    'format': 1, 'repository': 'MikeLockz/boulder-casual-bike-router',
+    'format': 1, 'repository': 'MikeLockz/colorado-bike-map',
     'workflow': '.github/workflows/release.yml', 'source': source, 'images': images
 }, indent=2) + '\n')

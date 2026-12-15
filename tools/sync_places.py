@@ -129,7 +129,7 @@ def fetch_osm_places(bbox):
     );
     out center tags;
     """
-    headers = {"User-Agent": "BoulderBikeRouterPlaces/1.0"}
+    headers = {"User-Agent": "ColoradoBikeMapPlaces/1.0"}
     errors = []
     for url in OVERPASS_URLS:
         try:

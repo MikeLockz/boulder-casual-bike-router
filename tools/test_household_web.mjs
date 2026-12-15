@@ -21,7 +21,7 @@ async function setup(passwordEnabled = true) {
             }
         }; }
     }
-    const sandbox = {PocketBase, URL, PB_URL: '/pb', window: {location: {origin: 'https://boulder.lockdev.com'}},
+    const sandbox = {PocketBase, URL, PB_URL: '/pb', window: {location: {origin: 'https://bike.lockdev.com'}},
         document: {getElementById: id => buttons[id]}, localStorage: {getItem: () => JSON.stringify(state.session)},
         showAuthError: message => state.errors.push(message), hideAuthMessages() {},
         completeLogin: async data => state.completed.push(data)};
@@ -46,14 +46,14 @@ test('linking another profile restores the old session and reports the failure',
     await buttons['household-link'].click();
     assert.equal(state.current.token, 'password-token');
     assert.equal(state.completed.length, 0);
-    assert.match(state.errors[0], /another Boulder profile/);
+    assert.match(state.errors[0], /another Colorado Bike Map profile/);
 });
 
 test('linking requires an existing session; ordinary sign-in clears stale SDK auth', async () => {
     const {buttons, state} = await setup();
     await buttons['household-link'].click();
     assert.equal(state.completed.length, 0);
-    assert.match(state.errors[0], /existing Boulder profile/);
+    assert.match(state.errors[0], /existing Colorado Bike Map profile/);
     state.current = {token: 'stale-token', record: {id: 'stale'}};
     await buttons['household-sso'].click();
     assert.equal(state.atExchange, null);

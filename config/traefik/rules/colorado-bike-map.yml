@@ -1,0 +1,14 @@
+http:
+  routers:
+    colorado-bike-map-apps:
+      rule: Host(`bike.lockdev.com`)
+      entryPoints: [websecure]
+      middlewares: [apps-lan-tailnet, apps-headers]
+      service: colorado-bike-map-apps
+      tls:
+        certResolver: letsencrypt
+  services:
+    colorado-bike-map-apps:
+      loadBalancer:
+        servers:
+          - url: http://colorado-bike-map-frontend:8080
