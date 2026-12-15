@@ -14,7 +14,7 @@ try:
     import requests
     import networkx as nx
     from flask import Flask, request, jsonify, g, Response
-    from prometheus_client import Counter, Histogram, CollectorRegistry, generate_latest, CONTENT_TYPE_LATEST
+    from prometheus_client import Counter, Gauge, Histogram, CollectorRegistry, generate_latest, CONTENT_TYPE_LATEST
 except ImportError as e:
     missing_module = getattr(e, "name", "dependencies")
     print(f"\n[ERROR] Missing required library: '{missing_module}'")
@@ -43,16 +43,144 @@ app_metrics_registry = CollectorRegistry()
 route_requests = Counter("boulder_route_requests_total", "Route calculation responses", ["region", "status_class"], registry=app_metrics_registry)
 route_duration = Histogram("boulder_route_duration_seconds", "Route calculation duration", ["region"],
                           buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60), registry=app_metrics_registry)
+http_requests_total = Counter(
+    "boulder_http_requests_total",
+    "API HTTP responses by bounded endpoint and status class",
+    ["endpoint", "method", "status_class"],
+    registry=app_metrics_registry,
+)
+http_request_duration = Histogram(
+    "boulder_http_request_duration_seconds",
+    "API HTTP request duration by bounded endpoint",
+    ["endpoint"],
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30),
+    registry=app_metrics_registry,
+)
+analytics_events_total = Counter(
+    "boulder_analytics_events_total",
+    "First-party route and navigation analytics events",
+    ["event_type", "source", "route_type", "auth_mode"],
+    registry=app_metrics_registry,
+)
+place_searches_total = Counter(
+    "boulder_place_searches_total",
+    "Place autocomplete and selection analytics events",
+    ["source", "outcome", "target", "auth_mode"],
+    registry=app_metrics_registry,
+)
+navigation_sessions_total = Counter(
+    "boulder_navigation_sessions_total",
+    "Navigation session lifecycle events",
+    ["event", "source", "auth_mode"],
+    registry=app_metrics_registry,
+)
+navigation_ticks_total = Counter(
+    "boulder_navigation_ticks_total",
+    "Navigation GPS telemetry ticks received",
+    ["source", "status"],
+    registry=app_metrics_registry,
+)
+analytics_writes_total = Counter(
+    "boulder_analytics_writes_total",
+    "PocketBase analytics persistence attempts",
+    ["collection", "status"],
+    registry=app_metrics_registry,
+)
+graph_ready_gauge = Gauge(
+    "boulder_graph_ready",
+    "Whether a routing region graph is ready to serve requests (1=ready, 0=not ready)",
+    ["region"],
+    registry=app_metrics_registry,
+)
+
+METRIC_ENDPOINT_MAP = {
+    "get_route": "route",
+    "autocomplete_places": "autocomplete",
+    "get_nearest_place": "nearest_place",
+    "get_config": "config",
+    "get_current_weights": "weights",
+    "get_crossings": "crossings",
+    "get_playgrounds": "playgrounds",
+    "get_bike_routes": "bike_routes",
+    "analytics_place_search": "analytics_place_search",
+    "analytics_route_event": "analytics_route_event",
+    "nav_start": "navigation_start",
+    "nav_tick": "navigation_tick",
+    "nav_end": "navigation_end",
+    "nav_history": "navigation_history",
+    "nav_detail": "navigation_detail",
+    "nav_sync": "navigation_sync",
+    "home_location_settings": "settings_home",
+    "map_layer_settings": "settings_map_layers",
+    "route_tuning_profiles": "tuning_profiles",
+    "route_tuning_profile_detail": "tuning_profiles",
+    "route_tuning_profiles_sync": "tuning_profiles",
+    "api_health": "health",
+    "graph_status": "graph_status",
+    "pocketbase_status": "pocketbase_status",
+    "inspect_edge": "inspect_edge",
+}
+METRIC_METHODS = {"GET", "POST", "PATCH", "PUT", "DELETE"}
+METRIC_SOURCES = {"web", "ios", "backend"}
+METRIC_ROUTE_EVENTS = {
+    "route_created",
+    "route_rendered",
+    "official_route_selected",
+    "route_previewed",
+    "navigation_started",
+    "navigation_ended",
+}
+METRIC_ROUTE_TYPES = {"dynamic", "b180", "b360", "broomfield_loop", "custom"}
+METRIC_SEARCH_TARGETS = {"start", "end", "waypoint"}
+METRIC_ANALYTICS_COLLECTIONS = {"place_search_events", "route_analytics_events"}
+
+
+def normalize_metric_source(source):
+    raw = str(source or "").strip().lower()
+    if raw in METRIC_SOURCES:
+        return raw
+    if raw in {"iphone", "ipad", "apple", "watch", "watchos"} or raw.startswith("ios"):
+        return "ios"
+    if raw in {"browser", "safari", "chrome", "firefox"} or raw.startswith("web"):
+        return "web"
+    return "other"
+
+
+def normalize_metric_route_type(route_type):
+    raw = str(route_type or "").strip().lower()
+    if not raw:
+        return "unknown"
+    return raw if raw in METRIC_ROUTE_TYPES else "other"
+
+
+def normalize_metric_route_event(event_type):
+    raw = str(event_type or "").strip().lower()
+    return raw if raw in METRIC_ROUTE_EVENTS else "other"
+
+
+def normalize_metric_search_target(target):
+    raw = str(target or "").strip().lower()
+    return raw if raw in METRIC_SEARCH_TARGETS else "other"
 
 
 @app.before_request
 def begin_route_metrics():
+    if request.path.startswith("/api/") and request.method != "OPTIONS":
+        g.api_request_started = time.monotonic()
     if request.path == "/api/route" and request.method == "POST":
         g.route_started = time.monotonic()
 
 
 @app.after_request
 def finish_route_metrics(response):
+    api_started = getattr(g, "api_request_started", None)
+    if api_started is not None:
+        endpoint = METRIC_ENDPOINT_MAP.get(request.endpoint or "", "other")
+        method = request.method if request.method in METRIC_METHODS else "OTHER"
+        status_class = f"{response.status_code // 100}xx"
+        http_requests_total.labels(endpoint, method, status_class).inc()
+        http_request_duration.labels(endpoint).observe(time.monotonic() - api_started)
+
     started = getattr(g, "route_started", None)
     if started is not None:
         body = request.get_json(silent=True)
@@ -67,6 +195,11 @@ def finish_route_metrics(response):
 def internal_metrics():
     # Production Compose publishes no backend port; frontend explicitly denies
     # /internal/. Only the separate internal collector network reaches this.
+    for r_id in REGIONS:
+        try:
+            graph_ready_gauge.labels(r_id).set(1.0 if get_graph_build_status(r_id).get("ready") else 0.0)
+        except Exception:
+            graph_ready_gauge.labels(r_id).set(0.0)
     return Response(generate_latest(app_metrics_registry), content_type=CONTENT_TYPE_LATEST)
 
 NAV_METRIC_FILTER = {
@@ -2565,6 +2698,7 @@ def compact_route_metadata(segments):
 
 def write_pocketbase_analytics(collection, payload):
     pb_url = os.environ.get("POCKETBASE_URL", "http://127.0.0.1:8090")
+    metric_collection = collection if collection in METRIC_ANALYTICS_COLLECTIONS else "other"
     try:
         resp = requests.post(
             f"{pb_url}/api/collections/{collection}/records",
@@ -2573,10 +2707,13 @@ def write_pocketbase_analytics(collection, payload):
         )
         if resp.status_code >= 400:
             print(f"[-] Analytics write failed for {collection}: {resp.status_code} {resp.text[:300]}")
+            analytics_writes_total.labels(metric_collection, "error").inc()
             return False
+        analytics_writes_total.labels(metric_collection, "ok").inc()
         return True
     except Exception as e:
         print(f"[-] Analytics write failed for {collection}: {e}")
+        analytics_writes_total.labels(metric_collection, "error").inc()
         return False
 
 def record_place_search_event(query, limit=None, result_count=None, target=None, selected_place=None, metadata=None, source=None):
@@ -2584,13 +2721,15 @@ def record_place_search_event(query, limit=None, result_count=None, target=None,
     if not normalized_query:
         return False
     selected_place = selected_place if isinstance(selected_place, dict) else {}
+    resolved_source = source or get_request_source("backend")
+    cleaned_result_count = clean_optional_number(result_count)
     payload = {
-        "source": source or get_request_source("backend"),
+        "source": resolved_source,
         "target": clean_optional_text(target, 40),
         "query": clean_optional_text(query, 500) or normalized_query,
         "normalized_query": normalized_query,
         "limit": clean_optional_number(limit),
-        "result_count": clean_optional_number(result_count),
+        "result_count": cleaned_result_count,
         "selected_place_id": clean_optional_text(selected_place.get("id"), 120),
         "selected_place_name": clean_optional_text(selected_place.get("name"), 300),
         "metadata": clean_optional_json(metadata),
@@ -2598,16 +2737,30 @@ def record_place_search_event(query, limit=None, result_count=None, target=None,
         **client_analytics_fields(metadata),
     }
     user_id = request_auth_user_id()
+    auth_mode = "user" if user_id else "guest"
     if user_id:
         payload["user"] = user_id
     else:
         payload["guest_owner_hash"] = get_guest_owner_hash()
+    if payload["selected_place_id"] or payload["selected_place_name"]:
+        outcome = "selected"
+    elif cleaned_result_count is not None and cleaned_result_count <= 0:
+        outcome = "empty"
+    else:
+        outcome = "results"
+    place_searches_total.labels(
+        normalize_metric_source(resolved_source),
+        outcome,
+        normalize_metric_search_target(target),
+        auth_mode,
+    ).inc()
     return write_pocketbase_analytics("place_search_events", payload)
 
 def record_route_analytics_event(event_type, data=None, source=None):
     data = data if isinstance(data, dict) else {}
+    resolved_source = source or get_request_source("backend")
     payload = {
-        "source": source or get_request_source("backend"),
+        "source": resolved_source,
         "event_type": clean_optional_text(event_type, 80) or "route_event",
         "route_type": clean_optional_text(data.get("route_type"), 80),
         "route_id": clean_optional_text(data.get("route_id"), 120),
@@ -2628,10 +2781,17 @@ def record_route_analytics_event(event_type, data=None, source=None):
         **client_analytics_fields(data),
     }
     user_id = request_auth_user_id()
+    auth_mode = "user" if user_id else "guest"
     if user_id:
         payload["user"] = user_id
     else:
         payload["guest_owner_hash"] = get_guest_owner_hash()
+    analytics_events_total.labels(
+        normalize_metric_route_event(payload["event_type"]),
+        normalize_metric_source(resolved_source),
+        normalize_metric_route_type(payload["route_type"]),
+        auth_mode,
+    ).inc()
     return write_pocketbase_analytics("route_analytics_events", payload)
 
 def place_record_to_api(record):
@@ -3450,6 +3610,12 @@ def nav_start():
         resp = requests.post(f"{pb_url}/api/collections/navigation_routes/records", json=pb_payload, timeout=5)
         if resp.status_code in [200, 201]:
             record = resp.json()
+            nav_source = data.get("device_type") or get_request_source("backend")
+            navigation_sessions_total.labels(
+                "started",
+                normalize_metric_source(nav_source),
+                "user" if record.get("user") else "guest",
+            ).inc()
             record_route_analytics_event("navigation_started", {
                 "route_id": record.get("id"),
                 "start_lat": record.get("start_lat"),
@@ -3467,7 +3633,7 @@ def nav_start():
                 },
                 "client_session_id": data.get("client_session_id"),
                 "client_event_id": data.get("client_event_id"),
-            }, source=data.get("device_type") or get_request_source("backend"))
+            }, source=nav_source)
             return jsonify({
                 "status": "success",
                 "route_id": record.get("id"),
@@ -3487,7 +3653,9 @@ def nav_tick(route_id):
     _, _, auth_error = get_navigation_route_for_user(
         pb_url, route_id, request.headers.get("Authorization")
     )
+    tick_source = normalize_metric_source(get_request_source("backend"))
     if auth_error:
+        navigation_ticks_total.labels(tick_source, "rejected").inc()
         return auth_error
     
     import datetime
@@ -3531,10 +3699,13 @@ def nav_tick(route_id):
                             )
             except Exception as e:
                 print(f"[-] Error checking idle navigation route {route_id}: {e}")
+            navigation_ticks_total.labels(tick_source, "accepted").inc()
             return jsonify({"status": "success"}), 201
         else:
+            navigation_ticks_total.labels(tick_source, "rejected").inc()
             return jsonify({"error": f"PocketBase returned {resp.status_code}: {resp.text}"}), resp.status_code
     except Exception as e:
+        navigation_ticks_total.labels(tick_source, "rejected").inc()
         return jsonify({"error": str(e)}), 500
 
 @app.route("/api/navigation/<route_id>/end", methods=["POST", "OPTIONS"])
@@ -3609,6 +3780,13 @@ def nav_end(route_id):
         resp = requests.patch(f"{pb_url}/api/collections/navigation_routes/records/{route_id}", json=pb_update, timeout=5)
         if resp.status_code == 200:
             updated_route = resp.json()
+            nav_end_source = route_record.get("device_type") or updated_route.get("device_type") or get_request_source("backend")
+            nav_end_event = "cancelled" if status == "cancelled" else "completed"
+            navigation_sessions_total.labels(
+                nav_end_event,
+                normalize_metric_source(nav_end_source),
+                "user" if (route_record.get("user") or updated_route.get("user")) else "guest",
+            ).inc()
             record_route_analytics_event("navigation_ended", {
                 "route_id": route_id,
                 "start_lat": route_record.get("start_lat") or updated_route.get("start_lat"),
@@ -3629,7 +3807,7 @@ def nav_end(route_id):
                 },
                 "client_session_id": data.get("client_session_id"),
                 "client_event_id": data.get("client_event_id"),
-            }, source=(route_record.get("device_type") or updated_route.get("device_type") or get_request_source("backend")))
+            }, source=nav_end_source)
             return jsonify({
                 "status": "success",
                 **navigation_metrics_payload(metrics)
@@ -4111,6 +4289,11 @@ def nav_sync():
                 except Exception as e:
                     print(f"[-] Error recalculating synced route metrics {server_id}: {e}")
                 
+                navigation_sessions_total.labels(
+                    "synced",
+                    normalize_metric_source(pb_payload.get("device_type") or get_request_source("ios")),
+                    "user",
+                ).inc()
                 synced_routes.append({
                     "local_id": local_id,
                     "server_id": server_id
