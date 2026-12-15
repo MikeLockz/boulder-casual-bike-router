@@ -14,6 +14,10 @@ let map;
 let activeRegionId = "boulder";
 let regionsConfig = {};
 let defaultRegionId = "boulder";
+let unifiedRoutingEnabled = false;
+let unifiedGraphId = "front_range";
+let serviceBbox = [39.88, -105.30, 40.09, -104.98];
+let unifiedResourcesLoaded = false;
 let regionSwitchGeneration = 0;
 let allPresets = [];
 let startMarker = null;
@@ -323,6 +327,11 @@ async function loadBackendConfig() {
         }
 
         // 3. Populate and render regions selector dynamically
+        unifiedRoutingEnabled = Boolean(config.unified_routing);
+        unifiedGraphId = config.graph_id || "front_range";
+        if (Array.isArray(config.service_bbox) && config.service_bbox.length === 4) {
+            serviceBbox = config.service_bbox;
+        }
         if (config.regions) {
             regionsConfig = config.regions;
             defaultRegionId = config.default_region || "boulder";
@@ -2209,6 +2218,15 @@ function getRegionForCoords(lat, lon) {
             return rId;
         }
     }
+    if (
+        unifiedRoutingEnabled &&
+        Array.isArray(serviceBbox) &&
+        serviceBbox.length === 4 &&
+        lat >= serviceBbox[0] && lat <= serviceBbox[2] &&
+        lon >= serviceBbox[1] && lon <= serviceBbox[3]
+    ) {
+        return unifiedGraphId;
+    }
     return null;
 }
 
@@ -2248,7 +2266,14 @@ function selectInitialRegionFromLocation() {
 }
 
 function switchRegion(regionId, { manual = false } = {}) {
-    if (!regionsConfig[regionId]) return;
+    if (!regionsConfig[regionId]) {
+        if (unifiedRoutingEnabled && regionId === unifiedGraphId) {
+            // Corridor coordinates (e.g. Superior/Louisville/Lafayette) keep the current map area
+            // without clearing active routes or markers.
+            return;
+        }
+        return;
+    }
     regionSwitchGeneration += 1;
     activeRegionId = regionId;
     
@@ -2260,47 +2285,54 @@ function switchRegion(regionId, { manual = false } = {}) {
     const activeLabel = document.getElementById("active-region-label");
     if (activeLabel) activeLabel.textContent = regionsConfig[regionId].name;
     
-    // Clear map state
-    if (startMarker) {
-        map.removeLayer(startMarker);
-        startMarker = null;
+    if (!unifiedRoutingEnabled) {
+        // Clear map state when regions use isolated graphs
+        if (startMarker) {
+            map.removeLayer(startMarker);
+            startMarker = null;
+        }
+        if (endMarker) {
+            map.removeLayer(endMarker);
+            endMarker = null;
+        }
+        const startInput = document.getElementById("route-start-input");
+        if (startInput) startInput.value = "";
+        const endInput = document.getElementById("route-end-input");
+        if (endInput) endInput.value = "";
+        clearWaypoints();
+        Object.values(autocompleteAbortControllers).forEach(controller => controller.abort());
+        autocompleteAbortControllers = {};
+        
+        clearPolylines();
+        const routeInfo = document.getElementById("route-info");
+        if (routeInfo) routeInfo.classList.add("hidden");
+        
+        // Clear official routes cache
+        if (bikeRoutesLayer && map.hasLayer(bikeRoutesLayer)) {
+            map.removeLayer(bikeRoutesLayer);
+        }
+        bikeRoutesLayer = null;
+        cachedBikeRoutesGeoJSON = null;
+        cachedBikeRoutesDetail = null;
     }
-    if (endMarker) {
-        map.removeLayer(endMarker);
-        endMarker = null;
-    }
-    const startInput = document.getElementById("route-start-input");
-    if (startInput) startInput.value = "";
-    const endInput = document.getElementById("route-end-input");
-    if (endInput) endInput.value = "";
-    clearWaypoints();
-    Object.values(autocompleteAbortControllers).forEach(controller => controller.abort());
-    autocompleteAbortControllers = {};
-    
-    clearPolylines();
-    const routeInfo = document.getElementById("route-info");
-    if (routeInfo) routeInfo.classList.add("hidden");
-    
-    // Clear official routes cache
-    if (bikeRoutesLayer && map.hasLayer(bikeRoutesLayer)) {
-        map.removeLayer(bikeRoutesLayer);
-    }
-    bikeRoutesLayer = null;
-    cachedBikeRoutesGeoJSON = null;
-    cachedBikeRoutesDetail = null;
-    
-    const officialRoutesToggle = document.getElementById("toggle-official-routes");
-    if (officialRoutesToggle && officialRoutesToggle.checked) {
-        showOfficialRoutes();
+
+    if (!unifiedRoutingEnabled || !unifiedResourcesLoaded) {
+        const officialRoutesToggle = document.getElementById("toggle-official-routes");
+        if (officialRoutesToggle && officialRoutesToggle.checked) {
+            showOfficialRoutes();
+        }
+        
+        // Reset playgrounds and crossings
+        playgroundPlaces = [];
+        playgroundLoadPromise = null;
+        loadCrossings(regionSwitchGeneration);
+        loadPlaygrounds(regionSwitchGeneration);
+        if (unifiedRoutingEnabled) {
+            unifiedResourcesLoaded = true;
+        }
     }
     
-    // Reset playgrounds and crossings
-    playgroundPlaces = [];
-    playgroundLoadPromise = null;
-    loadCrossings(regionSwitchGeneration);
-    loadPlaygrounds(regionSwitchGeneration);
-    
-    // Render region-specific presets
+    // Render presets (in unified mode, all areas + cross-corridor routes are available)
     renderPresets(regionId);
     
     // Fit bounds to region bbox
@@ -2309,7 +2341,7 @@ function switchRegion(regionId, { manual = false } = {}) {
     map.fitBounds(bounds);
     
     if (manual) sessionStorage.setItem("active_routing_region", regionId);
-    console.log(`Switched active routing region to: ${regionId}`);
+    console.log(`Switched active routing area to: ${regionId}`);
 }
 
 function renderPresets(regionId) {
@@ -2317,13 +2349,27 @@ function renderPresets(regionId) {
     if (!presetList) return;
     presetList.innerHTML = "";
     
+    const allowedRouteTypes = new Set(["b180", "b360", "broomfield_loop", "us36_corridor"]);
     const filteredPresets = allPresets.filter(p => {
-        if (p.region && p.region !== regionId) return false;
-        if (p.route_type !== "b180" && p.route_type !== "b360" && p.route_type !== "broomfield_loop") {
+        if (!allowedRouteTypes.has(p.route_type)) {
             return false;
         }
+        if (unifiedRoutingEnabled) {
+            return true;
+        }
+        if (p.region && p.region !== regionId) return false;
         return !p.region && p.start?.length === 2 ? getRegionForCoords(p.start[0], p.start[1]) === regionId : true;
     });
+    if (unifiedRoutingEnabled) {
+        filteredPresets.sort((a, b) => {
+            const rank = (preset) => {
+                if (preset.region === regionId) return 0;
+                if (preset.region === unifiedGraphId) return 1;
+                return 2;
+            };
+            return rank(a) - rank(b);
+        });
+    }
     
     filteredPresets.forEach(p => {
         const btn = document.createElement("button");
@@ -2351,12 +2397,14 @@ function renderPresets(regionId) {
             let startName = "Cedar Ave";
             if (presetName.includes("➔")) {
                 startName = presetName.split("➔")[0].trim();
+            } else if (p.route_type === "us36_corridor") {
+                startName = "Table Mesa (US-36 Bikeway)";
             } else if (presetName.includes("Loop") || presetName.includes("Tour")) {
                 startName = presetName.includes("Boulder") ? "Valmont Park" : "Broomfield Commons";
             }
             updatePlaygroundStartText(startName);
 
-            if (p.route_type === "b180" || p.route_type === "b360" || p.route_type === "broomfield_loop") {
+            if (allowedRouteTypes.has(p.route_type)) {
                 sendAnalyticsEvent("/api/analytics/route-event", {
                     event_type: "official_route_selected",
                     route_type: p.route_type,

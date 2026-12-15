@@ -17,6 +17,8 @@ class GraphCacheTests(unittest.TestCase):
         # Create a temporary directory for cache files
         self.test_dir = tempfile.mkdtemp()
         self.orig_cache_dir = graph_cache.GRAPH_CACHE_DIR
+        self.orig_cache_env = os.environ.get("GRAPH_CACHE_DIR")
+        os.environ["GRAPH_CACHE_DIR"] = self.test_dir
         graph_cache.GRAPH_CACHE_DIR = self.test_dir
 
         # Create temporary dummy files for hash tests
@@ -26,6 +28,10 @@ class GraphCacheTests(unittest.TestCase):
         # Clean up temporary cache dir
         shutil.rmtree(self.test_dir)
         graph_cache.GRAPH_CACHE_DIR = self.orig_cache_dir
+        if self.orig_cache_env is None:
+            os.environ.pop("GRAPH_CACHE_DIR", None)
+        else:
+            os.environ["GRAPH_CACHE_DIR"] = self.orig_cache_env
 
         # Clean up dummy files
         for path in self.temp_files:
@@ -382,6 +388,38 @@ class GraphCacheTests(unittest.TestCase):
         self.assertFalse(router.should_start_graph_initialization(True, {}))
         self.assertTrue(router.should_start_graph_initialization(True, {"WERKZEUG_RUN_MAIN": "true"}))
         self.assertFalse(router.should_start_graph_initialization(True, {"WERKZEUG_RUN_MAIN": "false"}))
+
+    def test_multi_source_hash_invalidation(self):
+        """12. Unified multi-source configs invalidate whenever any OSM or GIS overlay changes."""
+        osm_a = self.create_dummy_file("osm_a")
+        osm_b = self.create_dummy_file("osm_b")
+        offstreet_a = self.create_dummy_file("off_a")
+        unified_config = {
+            "name": "Unified Test",
+            "bbox": (39.88, -105.30, 40.09, -104.98),
+            "capabilities": {"playgrounds": True, "official_routes": True},
+            "osm_cache_files": [osm_a, osm_b],
+            "stress_cache_files": [],
+            "offstreet_cache_files": [offstreet_a],
+        }
+        G = nx.DiGraph()
+        success, reason = graph_cache.save_graph_bundle(
+            graph_cache.UNIFIED_GRAPH_ID, G, {}, set(), set(), {}, unified_config, graph_cache.DEFAULT_WEIGHTS
+        )
+        self.assertTrue(success, reason)
+        bundle, hit_reason = graph_cache.load_graph_bundle(
+            graph_cache.UNIFIED_GRAPH_ID, unified_config, graph_cache.DEFAULT_WEIGHTS
+        )
+        self.assertEqual(hit_reason, "hit")
+        self.assertIsNotNone(bundle)
+
+        with open(osm_b, "w") as handle:
+            handle.write("osm_b_updated")
+        bundle, hit_reason = graph_cache.load_graph_bundle(
+            graph_cache.UNIFIED_GRAPH_ID, unified_config, graph_cache.DEFAULT_WEIGHTS
+        )
+        self.assertIsNone(bundle)
+        self.assertTrue(hit_reason.startswith("hash_mismatch"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,22 +10,35 @@ class MultiRegionContractTests(unittest.TestCase):
     def setUp(self):
         self.client = router.app.test_client()
         self.original_graphs = dict(router.graphs_by_region)
+        self.original_statuses = dict(router.graph_build_statuses)
         router.graphs_by_region.clear()
-        for region_id, coordinate in {
-            "boulder": (40.015, -105.24),
-            "broomfield": (39.94, -105.075),
-        }.items():
-            graph = nx.DiGraph()
-            graph.add_node("a", lat=coordinate[0], lon=coordinate[1])
-            graph.add_node("b", lat=coordinate[0] + 0.001, lon=coordinate[1] + 0.001)
-            graph.add_edge("a", "b", length=100.0, type="residential", tags={})
-            graph.add_edge("b", "a", length=100.0, type="residential", tags={})
+        router.graph_build_statuses.clear()
+
+        # Build a single connected unified graph spanning Boulder -> corridor -> Broomfield
+        graph = nx.DiGraph()
+        graph.add_node("boulder_start", lat=40.015, lon=-105.24)
+        graph.add_node("boulder_end", lat=40.016, lon=-105.239)
+        graph.add_node("corridor_mid", lat=39.970, lon=-105.175)
+        graph.add_node("broomfield_start", lat=39.94, lon=-105.075)
+        graph.add_node("broomfield_end", lat=39.941, lon=-105.074)
+        for u, v, length in [
+            ("boulder_start", "boulder_end", 100.0),
+            ("boulder_end", "corridor_mid", 6000.0),
+            ("corridor_mid", "broomfield_start", 8000.0),
+            ("broomfield_start", "broomfield_end", 100.0),
+        ]:
+            graph.add_edge(u, v, length=length, type="residential", is_major=False, tags={})
+            graph.add_edge(v, u, length=length, type="residential", is_major=False, tags={})
+        router.region_graphs.register_node_index(graph)
+        for region_id in [router.UNIFIED_GRAPH_ID, "boulder", "broomfield"]:
             router.graphs_by_region[region_id] = graph
             router.graph_build_statuses[region_id] = {**router.get_default_build_status(), "state": "ready"}
 
     def tearDown(self):
         router.graphs_by_region.clear()
         router.graphs_by_region.update(self.original_graphs)
+        router.graph_build_statuses.clear()
+        router.graph_build_statuses.update(self.original_statuses)
 
     def route(self, start, end, region=None, waypoints=None, weights=None):
         payload = {
@@ -41,26 +54,32 @@ class MultiRegionContractTests(unittest.TestCase):
     def test_outside_coordinate_has_no_fallback(self):
         self.assertIsNone(router.find_region_for_coordinate(0, 0))
 
-    def test_each_region_routes_on_its_own_graph(self):
+    def test_corridor_coordinate_resolves_to_unified_region(self):
+        # Davidson Mesa / US-36 Bikeway corridor between Boulder and Broomfield
+        self.assertEqual(router.find_region_for_coordinate(39.970, -105.175), router.UNIFIED_GRAPH_ID)
+
+    def test_each_named_region_routes_and_preserves_region_label(self):
         for region_id, start in [("boulder", (40.015, -105.24)), ("broomfield", (39.94, -105.075))]:
             response = self.route(start, (start[0] + 0.001, start[1] + 0.001), region_id)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.get_json()["region"], region_id)
 
-    def test_cross_region_route_is_rejected(self):
+    def test_cross_region_route_succeeds_on_unified_graph(self):
         response = self.route((40.015, -105.24), (39.94, -105.075), "boulder")
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.get_json()["error"]["code"], "cross_region_route")
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertEqual(body["region"], router.UNIFIED_GRAPH_ID)
+        self.assertGreater(body["total_length_meters"], 10000.0)
 
-    def test_cross_region_waypoint_is_rejected(self):
+    def test_cross_region_waypoint_succeeds_on_unified_graph(self):
         response = self.route(
             (40.015, -105.24),
             (40.016, -105.239),
             "boulder",
-            waypoints=[[39.94, -105.075]],
+            waypoints=[[39.970, -105.175], [39.94, -105.075]],
         )
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.get_json()["error"]["code"], "cross_region_route")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["region"], router.UNIFIED_GRAPH_ID)
 
     def test_unsupported_waypoint_is_rejected(self):
         response = self.route(
@@ -72,14 +91,19 @@ class MultiRegionContractTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.get_json()["error"]["code"], "unsupported_coordinate")
 
-    def test_explicit_region_mismatch_is_rejected(self):
-        response = self.route((40.015, -105.24), (40.016, -105.239), "broomfield")
+    def test_invalid_region_name_is_rejected(self):
+        response = self.route((40.015, -105.24), (40.016, -105.239), "unknown_city")
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.get_json()["error"]["code"], "region_mismatch")
+        self.assertEqual(response.get_json()["error"]["code"], "invalid_region")
+
+    def test_legacy_region_param_allows_routing_into_other_area(self):
+        response = self.route((40.015, -105.24), (40.016, -105.239), "broomfield")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["region"], "boulder")
 
     def test_request_weights_do_not_mutate_graph(self):
         graph = router.graphs_by_region["boulder"]
-        before = dict(graph["a"]["b"])
+        before = dict(graph["boulder_start"]["boulder_end"])
         response = self.route(
             (40.015, -105.24),
             (40.016, -105.239),
@@ -87,9 +111,10 @@ class MultiRegionContractTests(unittest.TestCase):
             weights={**router.DEFAULT_WEIGHTS, "residential": 9.0},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(graph["a"]["b"], before)
+        self.assertEqual(graph["boulder_start"]["boulder_end"], before)
 
-    def test_region_health_is_independent(self):
+    def test_region_health_reports_unavailable_when_graph_missing(self):
+        router.graphs_by_region.pop(router.UNIFIED_GRAPH_ID)
         router.graphs_by_region.pop("broomfield")
         router.graph_build_statuses["broomfield"] = {**router.get_default_build_status(), "state": "error", "error": "fixture"}
         self.assertEqual(self.client.get("/api/health").status_code, 200)
@@ -158,6 +183,97 @@ class MultiRegionContractTests(unittest.TestCase):
     def test_bike_edge_direction_honors_reverse_oneway(self):
         tags = {"highway": "service", "oneway": "-1"}
         self.assertEqual(router._bike_edge_direction(tags, "residential"), "reverse")
+
+    def test_sidewalk_with_bicycle_yes_is_not_separated_path(self):
+        tags = {"highway": "footway", "footway": "sidewalk", "bicycle": "yes", "surface": "concrete"}
+        infra_type, _ = router.get_way_class_and_multiplier(tags, router.DEFAULT_WEIGHTS)
+        self.assertEqual(infra_type, "sidewalk")
+
+    def test_non_sidewalk_path_with_bicycle_yes_is_separated_path(self):
+        tags = {"highway": "path", "bicycle": "yes", "surface": "paved"}
+        infra_type, _ = router.get_way_class_and_multiplier(tags, router.DEFAULT_WEIGHTS)
+        self.assertEqual(infra_type, "separated_path")
+
+    def test_paved_or_segregated_path_without_bicycle_tag_is_separated_path(self):
+        for tags in [
+            {"highway": "path", "segregated": "no", "surface": "concrete"},
+            {"highway": "path", "surface": "paved"},
+        ]:
+            infra_type, _ = router.get_way_class_and_multiplier(tags, router.DEFAULT_WEIGHTS)
+            self.assertEqual(infra_type, "separated_path")
+
+        no_bike = {"highway": "path", "surface": "concrete", "bicycle": "no"}
+        infra_type, _ = router.get_way_class_and_multiplier(no_bike, router.DEFAULT_WEIGHTS)
+        self.assertEqual(infra_type, "sidewalk")
+
+    def test_match_stress_merges_layered_stress_and_facility_features(self):
+        nodes = {
+            "a": {"lat": 39.9200, "lon": -105.0530},
+            "b": {"lat": 39.9210, "lon": -105.0530},
+        }
+        index = router.SpatialGridIndex(cell_size=0.001)
+        index.add_segment(39.9200, -105.05301, 39.9210, -105.05301, 1, {"BIKESTRESS": "High", "FACILITYTYPE": "None"})
+        index.add_segment(39.9200, -105.05304, 39.9210, -105.05304, 2, {"BIKESTRESS": "None", "FACILITYTYPE": "On-Street Bike Lane"})
+        stress, facility = router.match_stress_for_edge("a", "b", nodes, index)
+        self.assertEqual(stress, "High")
+        self.assertEqual(facility, "On-Street Bike Lane")
+
+    def test_broomfield_stress_normalizers_map_canonical_fields(self):
+        geom = {"type": "LineString", "coordinates": [[-105.05, 39.92], [-105.05, 39.93]]}
+        arterial = sync_gis_data.normalize_broomfield_street_stress({
+            "geometry": geom,
+            "properties": {"FUNCTIONAL_CLASS": "Major Arterial", "FULL_STREETNAME": "Sheridan Blvd"},
+        })
+        self.assertEqual(arterial["properties"]["BIKESTRESS"], "High")
+        self.assertEqual(arterial["properties"]["FACILITYTYPE"], "None")
+
+        local = sync_gis_data.normalize_broomfield_street_stress({
+            "geometry": geom,
+            "properties": {"FUNCTIONAL_CLASS": "Local", "FULL_STREETNAME": "Ash St"},
+        })
+        self.assertEqual(local["properties"]["BIKESTRESS"], "Low")
+
+        parking = sync_gis_data.normalize_broomfield_street_stress({
+            "geometry": geom,
+            "properties": {"FUNCTIONAL_CLASS": "Parking Lot"},
+        })
+        self.assertIsNone(parking)
+
+        existing_lane = sync_gis_data.normalize_broomfield_bike_lane({
+            "geometry": geom,
+            "properties": {"Trail_Type": "On-street Bike Lane", "Trail_Status": "Existing Lane"},
+        })
+        self.assertEqual(existing_lane["properties"]["FACILITYTYPE"], "On-Street Bike Lane")
+
+        proposed_lane = sync_gis_data.normalize_broomfield_bike_lane({
+            "geometry": geom,
+            "properties": {"Trail_Type": "On-street Bike Lane", "Trail_Status": "Proposed Lane"},
+        })
+        self.assertIsNone(proposed_lane)
+
+        low_stress = sync_gis_data.normalize_broomfield_low_stress_onstreet({
+            "geometry": geom,
+            "properties": {"Type": "On-Street Bike"},
+        })
+        self.assertEqual(low_stress["properties"]["BIKESTRESS"], "Low")
+        self.assertEqual(low_stress["properties"]["FACILITYTYPE"], "Designated Bike Route")
+
+    def test_arterial_stoplight_crossing_incurs_wait_penalty_vs_underpass(self):
+        arterial_signal = {
+            "length": 15.0,
+            "type": "crossing_safe",
+            "way_id": None,
+            "tags": {},
+        }
+        quiet_crossing = {
+            "length": 15.0,
+            "type": "crossing_safe",
+            "way_id": 12345,
+            "tags": {},
+        }
+        _, arterial_cost = router.edge_cost_components(arterial_signal, router.DEFAULT_WEIGHTS)
+        _, quiet_cost = router.edge_cost_components(quiet_crossing, router.DEFAULT_WEIGHTS)
+        self.assertGreater(arterial_cost, quiet_cost + 80.0)
 
 
 if __name__ == "__main__":

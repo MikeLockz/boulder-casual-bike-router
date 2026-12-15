@@ -14,6 +14,9 @@ class MapViewModel {
     var presets: [PresetConfig] = []
     var routingRegions: [RoutingRegion] = []
     var activeRegionId: String = "boulder"
+    var unifiedRoutingEnabled: Bool = false
+    var unifiedGraphId: String = "front_range"
+    var serviceBbox: [Double] = [39.88, -105.30, 40.09, -104.98]
     var defaultRegionId: String = "boulder"
     private var allRegionPresets: [PresetConfig] = []
     private(set) var hasManualRegionSelection = false
@@ -203,6 +206,11 @@ class MapViewModel {
             await MainActor.run {
                 self.routingRegions = config.regions.values.sorted { $0.name < $1.name }
                 self.defaultRegionId = config.defaultRegion
+                self.unifiedRoutingEnabled = config.unifiedRouting
+                self.unifiedGraphId = config.graphId ?? "front_range"
+                if let bbox = config.serviceBbox, bbox.count == 4 {
+                    self.serviceBbox = bbox
+                }
                 self.allRegionPresets = config.presets
                 self.applyActiveRegionResources()
                 self.weightsMetadata = config.weights
@@ -250,25 +258,31 @@ class MapViewModel {
         if manual { hasManualRegionSelection = true }
         guard activeRegionId != regionId else { return }
         activeRegionId = regionId
-        startGeocodeTask?.cancel()
-        endGeocodeTask?.cancel()
-        startLocation = nil
-        endLocation = nil
-        waypoints = []
-        routeResponse = nil
-        selectedPresetName = nil
-        selectedPlayground = nil
-        bikeRouteOverlayLoadTask?.cancel()
-        loadedBikeRouteOverlayRegion = nil
-        bikeRouteOverlays = []
-        bikeRouteOverlayError = nil
-        startPlaceSuggestions = []
-        endPlaceSuggestions = []
-        routingError = nil
+        if !unifiedRoutingEnabled {
+            startGeocodeTask?.cancel()
+            endGeocodeTask?.cancel()
+            startLocation = nil
+            endLocation = nil
+            waypoints = []
+            routeResponse = nil
+            selectedPresetName = nil
+            selectedPlayground = nil
+            bikeRouteOverlayLoadTask?.cancel()
+            loadedBikeRouteOverlayRegion = nil
+            bikeRouteOverlays = []
+            bikeRouteOverlayError = nil
+            startPlaceSuggestions = []
+            endPlaceSuggestions = []
+            routingError = nil
+        }
         applyActiveRegionResources()
+        let shouldReloadPlaygrounds = !unifiedRoutingEnabled || playgroundsList.isEmpty
+        let shouldReloadBikeRoutes = showOfficialRoutesLayer && (!unifiedRoutingEnabled || bikeRouteOverlays.isEmpty)
         Task {
-            await reloadRegionResources()
-            if showOfficialRoutesLayer {
+            if shouldReloadPlaygrounds {
+                await reloadRegionResources()
+            }
+            if shouldReloadBikeRoutes {
                 await loadBikeRouteOverlays()
             }
         }
@@ -367,11 +381,26 @@ class MapViewModel {
     }
 
     private func applyActiveRegionResources() {
-        presets = allRegionPresets.filter { preset in
-            guard preset.region == activeRegionId else { return false }
-            return preset.routeType == "b180" || preset.routeType == "b360" || preset.routeType == "broomfield_loop"
+        let allowedTypes: Set<String> = ["b180", "b360", "broomfield_loop", "us36_corridor"]
+        let filtered = allRegionPresets.filter { preset in
+            guard let routeType = preset.routeType, allowedTypes.contains(routeType) else { return false }
+            if unifiedRoutingEnabled {
+                return true
+            }
+            return preset.region == activeRegionId
         }
-        if routingRegions.first(where: { $0.id == activeRegionId })?.capabilities.playgrounds == false {
+        if unifiedRoutingEnabled {
+            let activeId = activeRegionId
+            let graphId = unifiedGraphId
+            presets = filtered.sorted { lhs, rhs in
+                let lhsRank = lhs.region == activeId ? 0 : (lhs.region == graphId ? 1 : 2)
+                let rhsRank = rhs.region == activeId ? 0 : (rhs.region == graphId ? 1 : 2)
+                return lhsRank < rhsRank
+            }
+        } else {
+            presets = filtered
+        }
+        if !unifiedRoutingEnabled, routingRegions.first(where: { $0.id == activeRegionId })?.capabilities.playgrounds == false {
             playgroundsList = []
         }
     }
@@ -412,7 +441,13 @@ class MapViewModel {
         // Lock/unlock sliders based on preset type (like official routes B180/B360)
         if preset.routeType != nil {
             isWeightsLocked = true
-            selectedStartName = "Valmont Bike Park"
+            if preset.routeType == "us36_corridor" {
+                selectedStartName = "Table Mesa (US-36 Bikeway)"
+            } else if preset.routeType == "broomfield_loop" {
+                selectedStartName = "Broomfield Commons"
+            } else {
+                selectedStartName = "Valmont Bike Park"
+            }
             selectedDestinationName = "Valmont Bike Park"
         } else {
             isWeightsLocked = false

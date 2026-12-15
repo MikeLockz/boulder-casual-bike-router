@@ -13,13 +13,49 @@ import networkx as nx
 GRAPH_CACHE_FORMAT_VERSION = 1
 
 # GRAPH_BUILD_VERSION should be bumped whenever the graph building or weighting logic in app.py changes.
-GRAPH_BUILD_VERSION = 7
+GRAPH_BUILD_VERSION = 11
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 GRAPH_CACHE_DIR = os.path.join(BACKEND_DIR, ".graph_cache")
 
 # --- Configuration & Defaults ---
 # Moved from app.py to prevent circular imports during CLI/sync usage.
+UNIFIED_GRAPH_ID = "front_range"
+UNIFIED_SERVICE_BBOX = (39.88, -105.30, 40.09, -104.98)
+
+# Unified graph configuration merges OSM tiles and pluggable municipal GIS overlays
+# into a single connected routing graph covering Boulder, Superior, Louisville,
+# Lafayette, Broomfield, and surrounding corridors.
+UNIFIED_GRAPH_CONFIG = {
+    "id": UNIFIED_GRAPH_ID,
+    "name": "Boulder & Broomfield",
+    "bbox": UNIFIED_SERVICE_BBOX,
+    "center": (39.98, -105.16),
+    "default_zoom": 12,
+    "capabilities": {"playgrounds": True, "official_routes": True},
+    "osm_cache_files": [
+        os.path.join(BACKEND_DIR, "boulder_osm_data.json"),
+        os.path.join(BACKEND_DIR, "broomfield_osm_data.json"),
+    ],
+    "stress_cache_files": [
+        os.path.join(BACKEND_DIR, "boulder_bike_stress_data.json"),
+        os.path.join(BACKEND_DIR, "broomfield_bike_stress_data.json"),
+    ],
+    "offstreet_cache_files": [
+        os.path.join(BACKEND_DIR, "boulder_bike_offstreet_data.json"),
+        os.path.join(BACKEND_DIR, "broomfield_bike_offstreet_data.json"),
+    ],
+    "playgrounds_cache_files": [
+        os.path.join(BACKEND_DIR, "boulder_playground_data.json"),
+    ],
+    "place_cache_files": [
+        os.path.join(BACKEND_DIR, "boulder_place_osm_data.json"),
+        os.path.join(BACKEND_DIR, "broomfield_place_osm_data.json"),
+    ],
+}
+
+# Named map areas / bookmarks. All areas share the unified routing graph so routes
+# can seamlessly cross municipal boundaries while preserving region-scoped API aliases.
 REGIONS = {
     "boulder": {
         "name": "Boulder",
@@ -41,11 +77,11 @@ REGIONS = {
         "bbox": (39.88, -105.17, 40.03, -104.98),
         "center": (39.94, -105.075),
         "default_zoom": 13,
-        "capabilities": {"playgrounds": False, "official_routes": True},
+        "capabilities": {"playgrounds": True, "official_routes": True},
         "build_priority": 1,
         "osm_cache_file": os.path.join(BACKEND_DIR, "broomfield_osm_data.json"),
         "playgrounds_cache_file": None,
-        "stress_cache_file": None,
+        "stress_cache_file": os.path.join(BACKEND_DIR, "broomfield_bike_stress_data.json"),
         "offstreet_cache_file": os.path.join(BACKEND_DIR, "broomfield_bike_offstreet_data.json"),
         "playground_url": None,
         "stress_url": None,
@@ -116,12 +152,40 @@ def get_cache_path(region_id):
     """Get absolute path to the cached bundle file for a region."""
     return os.path.join(get_cache_dir(), f"{region_id}.graph-cache.pkl")
 
+SOURCE_FILE_GROUPS = [
+    ("osm_cache_file", "osm_cache_files"),
+    ("stress_cache_file", "stress_cache_files"),
+    ("offstreet_cache_file", "offstreet_cache_files"),
+]
+
+
+def iter_configured_source_files(region_config, single_key, list_key):
+    """Return configured source file paths for a group, supporting both single and multi-source configs."""
+    paths = []
+    multi = region_config.get(list_key)
+    if multi:
+        for path in multi:
+            if path and path not in paths:
+                paths.append(path)
+    single = region_config.get(single_key)
+    if single and single not in paths:
+        paths.append(single)
+    return paths
+
+
 def get_source_hashes(region_config):
-    """Capture hashes for every graph-affecting source configured for a region."""
-    return {
-        key: hash_file(region_config.get(key)) if region_config.get(key) else None
-        for key in ["osm_cache_file", "stress_cache_file", "offstreet_cache_file"]
-    }
+    """Capture hashes for every graph-affecting source configured for a region or unified graph."""
+    hashes = {}
+    for single_key, list_key in SOURCE_FILE_GROUPS:
+        paths = iter_configured_source_files(region_config, single_key, list_key)
+        if region_config.get(list_key) is not None:
+            hashes[list_key] = [
+                {"file": os.path.basename(path), "sha256": hash_file(path)}
+                for path in paths
+            ]
+        else:
+            hashes[single_key] = hash_file(paths[0]) if paths else None
+    return hashes
 
 
 def save_graph_bundle(
@@ -236,18 +300,34 @@ def load_graph_bundle(region_id, region_config, weights):
 
     # 5. Content hash validation of every configured source file
     source_hashes = metadata.get("source_file_hashes", {})
-    for key in ["osm_cache_file", "stress_cache_file", "offstreet_cache_file"]:
-        filepath = region_config.get(key)
-        expected_hash = source_hashes.get(key)
-        if filepath:
-            if not os.path.exists(filepath):
-                return None, f"source_file_missing: {os.path.basename(filepath)}"
-            current_hash = hash_file(filepath)
-            if current_hash != expected_hash:
-                return None, f"hash_mismatch for {os.path.basename(filepath)}"
+    for single_key, list_key in SOURCE_FILE_GROUPS:
+        if region_config.get(list_key) is not None:
+            paths = iter_configured_source_files(region_config, single_key, list_key)
+            expected_entries = source_hashes.get(list_key)
+            if not isinstance(expected_entries, list) or len(expected_entries) != len(paths):
+                return None, f"source_file_config_mismatch for {list_key}"
+            for path, expected_entry in zip(paths, expected_entries):
+                if not os.path.exists(path):
+                    return None, f"source_file_missing: {os.path.basename(path)}"
+                current_hash = hash_file(path)
+                if (
+                    not isinstance(expected_entry, dict)
+                    or expected_entry.get("file") != os.path.basename(path)
+                    or current_hash != expected_entry.get("sha256")
+                ):
+                    return None, f"hash_mismatch for {os.path.basename(path)}"
         else:
-            if expected_hash is not None:
-                return None, f"source_file_config_mismatch for {key}"
+            filepath = region_config.get(single_key)
+            expected_hash = source_hashes.get(single_key)
+            if filepath:
+                if not os.path.exists(filepath):
+                    return None, f"source_file_missing: {os.path.basename(filepath)}"
+                current_hash = hash_file(filepath)
+                if current_hash != expected_hash:
+                    return None, f"hash_mismatch for {os.path.basename(filepath)}"
+            else:
+                if expected_hash is not None:
+                    return None, f"source_file_config_mismatch for {single_key}"
 
     return bundle, "hit"
 

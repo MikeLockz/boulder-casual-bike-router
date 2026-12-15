@@ -6,7 +6,7 @@ import os
 import tempfile
 import urllib.parse
 import urllib.request
-from graph_cache import invalidate_graph_cache
+from graph_cache import UNIFIED_GRAPH_ID, invalidate_graph_cache
 
 
 BOULDER_DATASETS = {
@@ -18,7 +18,21 @@ BOULDER_DATASETS = {
 BROOMFIELD_TRAILS_ITEM_ID = "a3e0fb66f336431d8de7a72e143e2ee7"
 BROOMFIELD_TRAILS_URL = "https://services1.arcgis.com/vXSRPZbyyOmH9pek/arcgis/rest/services/Trails/FeatureServer/0/query"
 BROOMFIELD_TRAILS_CACHE = "broomfield_bike_offstreet_data.json"
+BROOMFIELD_STREETS_URL = "https://services1.arcgis.com/vXSRPZbyyOmH9pek/arcgis/rest/services/Streets/FeatureServer/0/query"
+BROOMFIELD_BIKE_LANES_URL = "https://services1.arcgis.com/vXSRPZbyyOmH9pek/arcgis/rest/services/Bike_Lanes/FeatureServer/0/query"
+BROOMFIELD_LOW_STRESS_URL = "https://services1.arcgis.com/vXSRPZbyyOmH9pek/arcgis/rest/services/Low_Stress_Network/FeatureServer/0/query"
+BROOMFIELD_STRESS_CACHE = "broomfield_bike_stress_data.json"
 BROOMFIELD_PAGE_SIZE = 1000
+
+BROOMFIELD_STREET_STRESS_MAP = {
+    "local": "Low",
+    "connector": "Medium",
+    "minor arterial": "High",
+    "major arterial": "High",
+    "primary arterial": "High",
+    "regional arterial": "High",
+    "freeway": "High",
+}
 
 
 def request_json(url, params=None):
@@ -103,17 +117,17 @@ def validate_line_collection(features):
     return bounds
 
 
-def fetch_broomfield_trails():
+def fetch_arcgis_geojson_pages(url, where="1=1", out_fields="*", order_by="OBJECTID"):
     features = []
     offset = 0
     while True:
-        page = request_json(BROOMFIELD_TRAILS_URL, {
-            "where": "1=1",
-            "outFields": "*",
+        page = request_json(url, {
+            "where": where,
+            "outFields": out_fields,
             "returnGeometry": "true",
             "outSR": 4326,
             "f": "geojson",
-            "orderByFields": "OBJECTID",
+            "orderByFields": order_by,
             "resultOffset": offset,
             "resultRecordCount": BROOMFIELD_PAGE_SIZE,
         })
@@ -122,6 +136,126 @@ def fetch_broomfield_trails():
         if len(page_features) < BROOMFIELD_PAGE_SIZE:
             break
         offset += len(page_features)
+    return features
+
+
+def normalize_broomfield_street_stress(feature):
+    properties = feature.get("properties") or {}
+    geometry = feature.get("geometry") or {}
+    if geometry.get("type") not in {"LineString", "MultiLineString"}:
+        return None
+    func_class = str(properties.get("FUNCTIONAL_CLASS") or "").strip()
+    stress = BROOMFIELD_STREET_STRESS_MAP.get(func_class.lower())
+    if not stress:
+        return None
+    street_name = (properties.get("FULL_STREETNAME") or properties.get("STREET_NAME") or "Unnamed Street").strip()
+    return {
+        "type": "Feature",
+        "id": feature.get("id"),
+        "geometry": geometry,
+        "properties": {
+            "BIKESTRESS": stress,
+            "FACILITYTYPE": "None",
+            "STREETNAME": street_name,
+            "SOURCE_REGION": "broomfield",
+            "SOURCE_LAYER": "Streets",
+            "SOURCE_CLASS": func_class,
+        },
+    }
+
+
+def normalize_broomfield_bike_lane(feature):
+    properties = feature.get("properties") or {}
+    geometry = feature.get("geometry") or {}
+    if geometry.get("type") not in {"LineString", "MultiLineString"}:
+        return None
+    status = str(properties.get("Trail_Status") or "").strip().lower()
+    if status != "existing lane":
+        return None
+    return {
+        "type": "Feature",
+        "id": feature.get("id"),
+        "geometry": geometry,
+        "properties": {
+            "BIKESTRESS": "None",
+            "FACILITYTYPE": "On-Street Bike Lane",
+            "STREETNAME": "Broomfield Bike Lane",
+            "SOURCE_REGION": "broomfield",
+            "SOURCE_LAYER": "Bike_Lanes",
+            "SOURCE_CLASS": properties.get("Trail_Type") or "On-street Bike Lane",
+        },
+    }
+
+
+def normalize_broomfield_low_stress_onstreet(feature):
+    properties = feature.get("properties") or {}
+    geometry = feature.get("geometry") or {}
+    if geometry.get("type") not in {"LineString", "MultiLineString"}:
+        return None
+    corridor_type = str(properties.get("Type") or "").strip().lower()
+    if corridor_type != "on-street bike":
+        return None
+    return {
+        "type": "Feature",
+        "id": feature.get("id"),
+        "geometry": geometry,
+        "properties": {
+            "BIKESTRESS": "Low",
+            "FACILITYTYPE": "Designated Bike Route",
+            "STREETNAME": "Broomfield Low-Stress Bikeway",
+            "SOURCE_REGION": "broomfield",
+            "SOURCE_LAYER": "Low_Stress_Network",
+            "SOURCE_CLASS": properties.get("Type") or "On-Street Bike",
+        },
+    }
+
+
+def fetch_broomfield_stress():
+    where_streets = (
+        "FUNCTIONAL_CLASS IN ('Local','Connector','Minor Arterial',"
+        "'Major Arterial','Primary Arterial','Regional Arterial','Freeway')"
+    )
+    raw_streets = fetch_arcgis_geojson_pages(
+        BROOMFIELD_STREETS_URL,
+        where=where_streets,
+        out_fields="OBJECTID,FULL_STREETNAME,STREET_NAME,FUNCTIONAL_CLASS",
+        order_by="OBJECTID",
+    )
+    raw_bike_lanes = fetch_arcgis_geojson_pages(
+        BROOMFIELD_BIKE_LANES_URL,
+        where="Trail_Status = 'Existing Lane'",
+        out_fields="ObjectId,Trail_Type,Trail_Status",
+        order_by="ObjectId",
+    )
+    raw_low_stress = fetch_arcgis_geojson_pages(
+        BROOMFIELD_LOW_STRESS_URL,
+        where="Type = 'On-Street Bike'",
+        out_fields="ObjectId,Type",
+        order_by="ObjectId",
+    )
+
+    normalized = []
+    normalized.extend(item for f in raw_streets if (item := normalize_broomfield_street_stress(f)))
+    normalized.extend(item for f in raw_bike_lanes if (item := normalize_broomfield_bike_lane(f)))
+    normalized.extend(item for f in raw_low_stress if (item := normalize_broomfield_low_stress_onstreet(f)))
+
+    bounds = validate_line_collection(normalized)
+    checksum = hashlib.sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {
+        "type": "FeatureCollection",
+        "features": normalized,
+        "metadata": {
+            "source_urls": [BROOMFIELD_STREETS_URL, BROOMFIELD_BIKE_LANES_URL, BROOMFIELD_LOW_STRESS_URL],
+            "retrieved_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+            "feature_count": len(normalized),
+            "bounds": bounds,
+            "sha256": checksum,
+        },
+    }
+
+
+def fetch_broomfield_trails():
+    features = fetch_arcgis_geojson_pages(BROOMFIELD_TRAILS_URL, where="1=1", out_fields="*", order_by="OBJECTID")
 
     normalized = [item for feature in features if (item := normalize_broomfield_trail(feature))]
     bounds = validate_line_collection(normalized)
@@ -154,10 +288,15 @@ def sync_boulder(backend_dir, replaced_regions):
 
 
 def sync_broomfield(backend_dir, replaced_regions):
-    data = fetch_broomfield_trails()
-    atomic_json_write(os.path.join(backend_dir, BROOMFIELD_TRAILS_CACHE), data)
+    trails_data = fetch_broomfield_trails()
+    atomic_json_write(os.path.join(backend_dir, BROOMFIELD_TRAILS_CACHE), trails_data)
     replaced_regions.add("broomfield")
-    print(f"Saved {BROOMFIELD_TRAILS_CACHE} ({len(data['features'])} features)")
+    print(f"Saved {BROOMFIELD_TRAILS_CACHE} ({len(trails_data['features'])} features)")
+
+    stress_data = fetch_broomfield_stress()
+    atomic_json_write(os.path.join(backend_dir, BROOMFIELD_STRESS_CACHE), stress_data)
+    replaced_regions.add("broomfield")
+    print(f"Saved {BROOMFIELD_STRESS_CACHE} ({len(stress_data['features'])} features)")
 
 
 def main():
@@ -176,6 +315,8 @@ def main():
         if args.broomfield:
             sync_broomfield(backend_dir, replaced_regions)
     finally:
+        if replaced_regions:
+            replaced_regions.add(UNIFIED_GRAPH_ID)
         for region_id in sorted(replaced_regions):
             success, reason = invalidate_graph_cache(region_id)
             print(f"Proactive cache invalidation for {region_id}: {reason}")
