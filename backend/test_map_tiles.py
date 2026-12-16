@@ -9,6 +9,7 @@ from unittest.mock import patch
 import app as router
 import build_tiles
 import map_tiles
+import tile_generalization
 from pmtiles_reader import (
     COMPRESSION_GZIP,
     COMPRESSION_NONE,
@@ -532,6 +533,198 @@ class MapTilesEndpointTests(unittest.TestCase):
             router._merge_bike_route_labels("Civic Park Multi-Use Path", "Boulder Creek Path"),
             "Boulder Creek Path / Civic Park Multi-Use Path",
         )
+
+
+class MultiscaleCorridorGeneralizationTests(unittest.TestCase):
+    @staticmethod
+    def _feat(coords, cat="paths", sub="sidepath", tier=3, name="Test", featured="", base_z=None):
+        mz = base_z if base_z is not None else tile_generalization.DEFAULT_TIER_MIN_ZOOM[tier]
+        return {
+            "type": "Feature",
+            "properties": {
+                "route_category": cat,
+                "path_subtype": sub,
+                "bike_tier": tier,
+                "name": name,
+                "label_name": name,
+                "featured_route": featured,
+            },
+            "geometry": {"type": "LineString", "coordinates": coords},
+            "tippecanoe": {"minzoom": mz, "layer": "bike_routes"},
+        }
+
+    def test_sheridan_style_three_track_corridor_collapses_until_z15(self):
+        # At lat 39.93, 0.00025 deg lon ~= 21.3 m; 0.005 deg lat ~= 553 m.
+        center_lane = self._feat(
+            [[-105.05300, 39.920], [-105.05300, 39.927]],
+            cat="lanes",
+            sub="",
+            tier=2,
+            name="SHERIDAN BLVD",
+        )
+        west_sidepath = self._feat(
+            [[-105.05325, 39.920], [-105.05325, 39.927]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Broomfield Trail Links",
+        )
+        east_sidepath = self._feat(
+            [[-105.05275, 39.920], [-105.05275, 39.927]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Broomfield Trail Links",
+        )
+        # Orphaned 42m crosswalk connecting west & east sidepaths across Sheridan
+        crosswalk_stub = self._feat(
+            [[-105.05325, 39.9235], [-105.05275, 39.9235]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Unnamed Broomfield Trail",
+        )
+
+        fc = {
+            "type": "FeatureCollection",
+            "features": [west_sidepath, center_lane, east_sidepath, crosswalk_stub],
+        }
+        out = tile_generalization.apply_multiscale_corridor_generalization(fc)
+        by_name_zoom = [
+            (f["properties"]["name"], f["properties"]["route_category"], f["tippecanoe"]["minzoom"])
+            for f in out["features"]
+        ]
+        # Original draw order preserved: west_sidepath, center_lane, east_sidepath, crosswalk_stub
+        self.assertEqual(
+            by_name_zoom,
+            [
+                ("Broomfield Trail Links", "paths", 15),
+                ("SHERIDAN BLVD", "lanes", 10),
+                ("Broomfield Trail Links", "paths", 15),
+                ("Unnamed Broomfield Trail", "paths", 15),
+            ],
+        )
+
+    def test_wide_dual_paths_defer_to_z14_not_z15(self):
+        # 0.00038 deg lat ~= 42 m separation (between z14_radius_m=28 and z13_radius_m=52)
+        north_path = self._feat(
+            [[-105.255, 40.01480], [-105.245, 40.01480]],
+            cat="paths",
+            sub="paved",
+            tier=2,
+            name="Arapahoe N Path",
+        )
+        south_path = self._feat(
+            [[-105.255, 40.01442], [-105.245, 40.01442]],
+            cat="paths",
+            sub="paved",
+            tier=3,
+            name="Arapahoe S Path",
+        )
+        out = tile_generalization.apply_multiscale_corridor_generalization(
+            {"type": "FeatureCollection", "features": [north_path, south_path]}
+        )
+        zooms = {f["properties"]["name"]: f["tippecanoe"]["minzoom"] for f in out["features"]}
+        self.assertEqual(zooms["Arapahoe N Path"], 10)
+        self.assertEqual(zooms["Arapahoe S Path"], 14)
+
+    def test_collinear_end_to_end_segments_never_suppress_each_other(self):
+        seg1 = self._feat([[-105.260, 40.000], [-105.258, 40.000]], cat="lanes", sub="", tier=2, name="Baseline Rd")
+        seg2 = self._feat([[-105.258, 40.000], [-105.256, 40.000]], cat="lanes", sub="", tier=2, name="Baseline Rd")
+        seg3 = self._feat([[-105.256, 40.000], [-105.254, 40.000]], cat="lanes", sub="", tier=2, name="Baseline Rd")
+        out = tile_generalization.apply_multiscale_corridor_generalization(
+            {"type": "FeatureCollection", "features": [seg1, seg2, seg3]}
+        )
+        self.assertEqual(len(out["features"]), 3)
+        self.assertEqual([f["tippecanoe"]["minzoom"] for f in out["features"]], [10, 10, 10])
+
+    def test_partial_parallel_sidepath_splits_preserving_unique_branch_and_total_length(self):
+        # Sheridan centerline N-S from 39.920 to 39.925 (~553 m)
+        center = self._feat(
+            [[-105.05300, 39.920], [-105.05300, 39.925]],
+            cat="lanes",
+            sub="",
+            tier=2,
+            name="SHERIDAN BLVD",
+        )
+        # Sidepath runs parallel 21m east from 39.920 to 39.923 (~330 m), then turns east ~250 m
+        branching_sidepath = self._feat(
+            [[-105.05275, 39.920], [-105.05275, 39.923], [-105.04980, 39.923]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Neighborhood Connector",
+        )
+        orig_len = tile_generalization.polyline_length_m(branching_sidepath["geometry"]["coordinates"])
+        out = tile_generalization.apply_multiscale_corridor_generalization(
+            {"type": "FeatureCollection", "features": [center, branching_sidepath]}
+        )
+        branch_pieces = [f for f in out["features"] if f["properties"]["name"] == "Neighborhood Connector"]
+        self.assertEqual(len(branch_pieces), 2)
+        self.assertEqual([f["tippecanoe"]["minzoom"] for f in branch_pieces], [15, 12])
+        reconstructed_len = sum(
+            tile_generalization.polyline_length_m(f["geometry"]["coordinates"]) for f in branch_pieces
+        )
+        self.assertAlmostEqual(reconstructed_len, orig_len, delta=1.0)
+
+    def test_intersection_bridge_connecting_cross_street_is_not_deferred_as_stub(self):
+        # Continuous N-S arterial
+        ns_arterial = self._feat(
+            [[-105.05300, 39.920], [-105.05300, 39.926]],
+            cat="lanes",
+            sub="",
+            tier=2,
+            name="SHERIDAN BLVD",
+        )
+        # Continuous E-W cross-trail split into west leg, 34m crossing bridge, and east leg
+        west_leg = self._feat(
+            [[-105.05600, 39.923], [-105.05320, 39.923]],
+            cat="paths",
+            sub="paved",
+            tier=3,
+            name="Cross Trail",
+        )
+        crossing_bridge = self._feat(
+            [[-105.05320, 39.923], [-105.05280, 39.923]],
+            cat="paths",
+            sub="paved",
+            tier=3,
+            name="Cross Trail Bridge",
+        )
+        east_leg = self._feat(
+            [[-105.05280, 39.923], [-105.05000, 39.923]],
+            cat="paths",
+            sub="paved",
+            tier=3,
+            name="Cross Trail",
+        )
+        out = tile_generalization.apply_multiscale_corridor_generalization(
+            {"type": "FeatureCollection", "features": [ns_arterial, west_leg, crossing_bridge, east_leg]}
+        )
+        bridge = [f for f in out["features"] if f["properties"]["name"] == "Cross Trail Bridge"][0]
+        self.assertEqual(bridge["tippecanoe"]["minzoom"], 12)
+
+    def test_distinct_featured_routes_do_not_suppress_each_other(self):
+        creek = self._feat(
+            [[-105.260, 40.01500], [-105.250, 40.01500]],
+            cat="paths",
+            sub="paved",
+            tier=1,
+            name="Boulder Creek Path",
+            featured="boulder_creek",
+        )
+        loop = self._feat(
+            [[-105.260, 40.01508], [-105.250, 40.01508]],
+            cat="featured",
+            sub="",
+            tier=1,
+            name="Boulder B-360 Loop",
+            featured="b360",
+        )
+        out = tile_generalization.apply_multiscale_corridor_generalization(
+            {"type": "FeatureCollection", "features": [creek, loop]}
+        )
+        self.assertEqual([f["tippecanoe"]["minzoom"] for f in out["features"]], [8, 8])
 
 
 if __name__ == "__main__":
