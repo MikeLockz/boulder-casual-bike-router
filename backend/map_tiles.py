@@ -306,6 +306,7 @@ def create_map_tiles_blueprint():
                     "name": "String",
                     "bike_tier": "Number",
                     "is_atc": "Boolean",
+                    "is_spur": "Boolean",
                     "osm_network": "String",
                     "daily_bikes": "Number",
                     "width_ft": "Number",

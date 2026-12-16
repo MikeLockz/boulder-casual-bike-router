@@ -2695,10 +2695,13 @@ def classify_bike_route_tier(
     daily_bikes=0.0,
     width_ft=0.0,
     osm_network="",
+    is_spur=False,
 ):
     """Assign a 1-5 road-map-style importance tier for progressive zoom disclosure & styling."""
     if category == "connectors":
         return 5
+    if is_spur:
+        return 4
     net = str(osm_network or "").strip().lower()
     if featured_route or (net == "rcn" and category == "paths"):
         return 1
@@ -2810,6 +2813,210 @@ class _OsmBikeRouteSpatialIndex:
                             best_key = cand_key
                             best = meta
         return best
+
+
+def _bike_polyline_length_m(coords):
+    tot = 0.0
+    for (x1, y1), (x2, y2) in zip(coords, coords[1:]):
+        cos_lat = math.cos(math.radians((float(y1) + float(y2)) * 0.5))
+        tot += math.hypot((float(x2) - float(x1)) * 111320.0 * cos_lat, (float(y2) - float(y1)) * 110540.0)
+    return tot
+
+
+def _endpoint_outward_unit_vec(coords, at_start):
+    """Return unit vector (dx, dy) in meters pointing outward past a polyline endpoint."""
+    if len(coords) < 2:
+        return (0.0, 0.0)
+    if at_start:
+        p_end, p_prev = coords[0], coords[1]
+    else:
+        p_end, p_prev = coords[-1], coords[-2]
+    cos_lat = math.cos(math.radians(float(p_end[1])))
+    dx = (float(p_end[0]) - float(p_prev[0])) * 111320.0 * cos_lat
+    dy = (float(p_end[1]) - float(p_prev[1])) * 110540.0
+    mag = math.hypot(dx, dy)
+    if mag <= 1e-6:
+        return (0.0, 0.0)
+    return (dx / mag, dy / mag)
+
+
+def _identify_featured_route_spurs(
+    items,
+    max_spur_m=180.0,
+    max_isolated_fragment_m=60.0,
+    snap_m=10.0,
+    bridge_m=45.0,
+):
+    """Topologically identify short dead-end access spurs branching off primary featured trails/loops.
+
+    Builds an endpoint-snapped graph per `featured_route` slug, anchors T-junctions where a stub
+    meets the interior of another segment, bridges collinear road-crossing gaps (<= bridge_m),
+    and iteratively peels short dead-end chains (<= max_spur_m) attached to junctions plus tiny
+    isolated fragments (<= max_isolated_fragment_m).
+    """
+    from collections import defaultdict
+    from calibration_index import _point_to_seg_m
+
+    by_slug = defaultdict(list)
+    for idx, item in enumerate(items):
+        slug = item.get("featured_route") or ""
+        if slug and item.get("category") != "featured":
+            by_slug[slug].append(idx)
+
+    spur_indices = set()
+    for slug, idxs in by_slug.items():
+        if len(idxs) < 2:
+            continue
+
+        nodes = []
+
+        def get_node(lon, lat):
+            cos_lat = math.cos(math.radians(lat))
+            kx = 111320.0 * cos_lat
+            r2 = snap_m * snap_m
+            for nid, (nx, ny) in enumerate(nodes):
+                if ((nx - lon) * kx) ** 2 + ((ny - lat) * 110540.0) ** 2 <= r2:
+                    return nid
+            nid = len(nodes)
+            nodes.append((lon, lat))
+            return nid
+
+        edges = {}
+        adj = defaultdict(set)
+        self_loops = []
+        for item_idx in idxs:
+            coords = items[item_idx]["line"]
+            if len(coords) < 2:
+                continue
+            u = get_node(float(coords[0][0]), float(coords[0][1]))
+            v = get_node(float(coords[-1][0]), float(coords[-1][1]))
+            length_m = _bike_polyline_length_m(coords)
+            if u == v:
+                self_loops.append((item_idx, u, length_m))
+                continue
+            edges[item_idx] = (u, v, length_m)
+            adj[u].add(item_idx)
+            adj[v].add(item_idx)
+
+        # Prune completely isolated tiny self-loops only (never tiny main-stem bridges on active nodes)
+        for item_idx, u, length_m in self_loops:
+            if len(adj[u]) == 0 and length_m <= max_isolated_fragment_m:
+                spur_indices.add(item_idx)
+
+        # Detect T-junction anchors where a node touches the interior of another same-slug segment
+        anchors = set()
+        anchor_r = snap_m + 4.0
+        for nid, (nx, ny) in enumerate(nodes):
+            inc = adj[nid]
+            for item_idx in idxs:
+                if item_idx in inc:
+                    continue
+                coords = items[item_idx]["line"]
+                xs = [float(p[0]) for p in coords]
+                ys = [float(p[1]) for p in coords]
+                if (
+                    nx < min(xs) - 0.00025
+                    or nx > max(xs) + 0.00025
+                    or ny < min(ys) - 0.00025
+                    or ny > max(ys) + 0.00025
+                ):
+                    continue
+                for (x1, y1), (x2, y2) in zip(coords, coords[1:]):
+                    if _point_to_seg_m(ny, nx, float(y1), float(x1), float(y2), float(x2)) <= anchor_r:
+                        anchors.add(nid)
+                        break
+                if nid in anchors:
+                    break
+
+        # Bridge collinear road-crossing gaps between opposite degree-1 ends of the same trail
+        deg1_nodes = [n for n, es in adj.items() if len(es) == 1 and n not in anchors]
+        deg1_dirs = {}
+        for n in deg1_nodes:
+            eid = next(iter(adj[n]))
+            u, v, _ = edges[eid]
+            deg1_dirs[n] = _endpoint_outward_unit_vec(items[eid]["line"], at_start=(n == u))
+
+        virtual_id = -1
+        bridged = set()
+        for i, n1 in enumerate(deg1_nodes):
+            if n1 in bridged:
+                continue
+            x1, y1 = nodes[n1]
+            d1x, d1y = deg1_dirs[n1]
+            cos_lat = math.cos(math.radians(y1))
+            kx = 111320.0 * cos_lat
+            best_n2 = None
+            best_d = bridge_m
+            for n2 in deg1_nodes[i + 1:]:
+                if n2 in bridged:
+                    continue
+                x2, y2 = nodes[n2]
+                vx = (x2 - x1) * kx
+                vy = (y2 - y1) * 110540.0
+                d = math.hypot(vx, vy)
+                if d <= 1e-3 or d > best_d:
+                    continue
+                ux, uy = vx / d, vy / d
+                d2x, d2y = deg1_dirs[n2]
+                # Require both ends to point roughly toward each other across the crossing
+                if (d1x * ux + d1y * uy) >= 0.45 and (d2x * (-ux) + d2y * (-uy)) >= 0.45:
+                    best_d = d
+                    best_n2 = n2
+            if best_n2 is not None:
+                edges[virtual_id] = (n1, best_n2, best_d)
+                adj[n1].add(virtual_id)
+                adj[best_n2].add(virtual_id)
+                bridged.add(n1)
+                bridged.add(best_n2)
+                virtual_id -= 1
+
+        # Iteratively peel short dead-end spur chains back to junctions (deg >= 3 or T-anchor)
+        pruned_depth = defaultdict(float)
+        changed = True
+        while changed:
+            changed = False
+            leaves = [n for n, es in list(adj.items()) if len(es) == 1 and n not in anchors]
+            for leaf in leaves:
+                if len(adj[leaf]) != 1 or leaf in anchors:
+                    continue
+                chain_eids = []
+                chain_nodes = [leaf]
+                cur = leaf
+                prev_eid = None
+                total_len = pruned_depth[leaf]
+                while True:
+                    next_eids = [e for e in adj[cur] if e != prev_eid]
+                    if not next_eids:
+                        break
+                    eid = next_eids[0]
+                    u, v, seg_len = edges[eid]
+                    nxt = v if u == cur else u
+                    chain_eids.append(eid)
+                    chain_nodes.append(nxt)
+                    total_len += seg_len
+                    if total_len > max_spur_m:
+                        break
+                    if nxt in anchors or len(adj[nxt]) != 2:
+                        break
+                    prev_eid = eid
+                    cur = nxt
+
+                if not chain_eids:
+                    continue
+                end_node = chain_nodes[-1]
+                meets_junction = (end_node in anchors) or (len(adj[end_node]) >= 3)
+                is_tiny_island = (not meets_junction) and (total_len <= max_isolated_fragment_m)
+                if (meets_junction and total_len <= max_spur_m) or is_tiny_island:
+                    for eid in chain_eids:
+                        u, v, _ = edges[eid]
+                        adj[u].discard(eid)
+                        adj[v].discard(eid)
+                        if eid >= 0:
+                            spur_indices.add(eid)
+                    pruned_depth[end_node] = max(pruned_depth[end_node], total_len)
+                    changed = True
+
+    return spur_indices
 
 
 def simplify_bike_route_geometry(geometry):
@@ -3490,7 +3697,7 @@ def build_bike_routes_geojson(
         cal_index is not None and bool(getattr(cal_index, "_corridor_segs", None))
     )
 
-    features = []
+    enriched_items = []
     for item in deduped:
         coords = simplify_bike_route_line(item["line"]) if simplify else item["line"]
         if len(coords) < 2:
@@ -3547,16 +3754,40 @@ def build_bike_routes_geojson(
             item["featured_tier"] = ""
             item["featured_color"] = ""
 
+        enriched_items.append({
+            **item,
+            "_coords": coords,
+            "_is_atc": is_atc,
+            "_daily_bikes": daily_bikes,
+            "_osm_network": osm_network,
+        })
+
+    # Topologically identify short dead-end access spurs branching off primary featured trails/loops
+    # and demote them from Tier 1 primary routes to quiet Tier 4 "Trail Access Spur" local paths.
+    spur_indices = _identify_featured_route_spurs(enriched_items)
+
+    features = []
+    for idx, item in enumerate(enriched_items):
+        is_spur = idx in spur_indices
+        if is_spur:
+            item["featured_route"] = ""
+            item["featured_tier"] = ""
+            item["featured_color"] = ""
+            item["label_name"] = ""
+            item["facility_type"] = "Trail Access Spur"
+            item["name"] = "Trail Access Spur"
+
         width_ft = float(item.get("width_ft") or 0.0)
         bike_tier = classify_bike_route_tier(
             category=item["category"],
             path_subtype=item.get("path_subtype", ""),
             featured_route=item.get("featured_route", ""),
             label_name=item.get("label_name", ""),
-            is_atc=is_atc,
-            daily_bikes=daily_bikes,
+            is_atc=item["_is_atc"],
+            daily_bikes=item["_daily_bikes"],
             width_ft=width_ft,
-            osm_network=osm_network,
+            osm_network=item["_osm_network"],
+            is_spur=is_spur,
         )
 
         props_out = {
@@ -3569,16 +3800,17 @@ def build_bike_routes_geojson(
             "featured_tier": item.get("featured_tier", ""),
             "featured_color": item.get("featured_color", ""),
             "bike_tier": bike_tier,
-            "is_atc": is_atc,
-            "osm_network": osm_network,
-            "daily_bikes": int(round(daily_bikes)),
+            "is_atc": item["_is_atc"],
+            "is_spur": is_spur,
+            "osm_network": item["_osm_network"],
+            "daily_bikes": int(round(item["_daily_bikes"])),
             "width_ft": round(width_ft, 1),
         }
         features.append({
             "type": "Feature",
             "geometry": {
                 "type": "LineString",
-                "coordinates": coords,
+                "coordinates": item["_coords"],
             },
             "properties": props_out,
         })
