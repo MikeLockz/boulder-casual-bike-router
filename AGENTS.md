@@ -207,6 +207,7 @@ During backend startup or rebuilds, the server takes time to initialize and cons
 - Avoid committing generated local state like Xcode `UserInterfaceState.xcuserstate`, `pb_data/`, logs, or local venv files.
 - For frontend changes, verify at `http://localhost:8081` when practical.
 - For deployment changes, reason through both local `docker-compose.yml` and `compose.production.yml` + `lockdev-infra`.
+- **Always commit, open a PR, and merge to `main` after completion and validation**: do not leave finished, validated work sitting uncommitted or stranded on a feature branch. Once tests and verification pass, commit all task changes, push/open a PR, wait for required CI checks to pass, merge to `main`, and (for user-visible web/tile/backend/edge changes) ship with `python3 tools/ship.py deploy` so production stays in sync with `main`.
 
 ## Graph Caching & Development Reloader
 - Caching interface: [graph_cache.py](file:///Users/mbp/Development/colorado-bike-map/backend/graph_cache.py).
