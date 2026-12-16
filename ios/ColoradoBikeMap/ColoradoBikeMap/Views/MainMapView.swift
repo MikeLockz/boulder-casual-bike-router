@@ -1247,6 +1247,13 @@ struct MainMapView: View {
                         .shadow(color: Color.primaryMint.opacity(0.3), radius: 6, x: 0, y: 3)
                     }
                 }
+
+                if let elevSummary = route.elevationSummary {
+                    ElevationProfileChartView(
+                        summary: elevSummary,
+                        profile: route.elevationProfile ?? []
+                    )
+                }
             }
             .padding(20)
             .background(Color.surfaceElevated.opacity(0.95))

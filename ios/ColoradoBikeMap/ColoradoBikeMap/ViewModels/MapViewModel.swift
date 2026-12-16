@@ -1282,7 +1282,9 @@ class MapViewModel {
             WeightConfig(key: "stress_low", name: "Low Stress Modifier", description: "Additional multiplier applied to low stress roads", webIcon: "fa-heart-circle-check", iosIcon: "heart.text.square.fill", min: 0.5, max: 1.5, step: 0.1, default: 0.7),
             WeightConfig(key: "stress_high", name: "High Stress Modifier", description: "Additional penalty applied to high stress roads", webIcon: "fa-circle-exclamation", iosIcon: "exclamationmark.circle.fill", min: 1.0, max: 10.0, step: 0.5, default: 2.0),
             WeightConfig(key: "offstreet_multiuse", name: "Multi-Use Path Modifier", description: "Additional multiplier applied to off-street paths", webIcon: "fa-tree-city", iosIcon: "tree.fill", min: 0.5, max: 1.5, step: 0.1, default: 0.8),
-            WeightConfig(key: "ebike_restricted", name: "E-Bike Prohibited Penalty", description: "Additional penalty applied if e-bikes are prohibited", webIcon: "fa-bolt-lightning", iosIcon: "bolt.fill", min: 1.0, max: 10.0, step: 0.5, default: 1.0)
+            WeightConfig(key: "ebike_restricted", name: "E-Bike Prohibited Penalty", description: "Additional penalty applied if e-bikes are prohibited", webIcon: "fa-bolt-lightning", iosIcon: "bolt.fill", min: 1.0, max: 10.0, step: 0.5, default: 1.0),
+            WeightConfig(key: "hill_penalty", name: "Hill Avoidance", description: "Uphill penalty strength for steep grades (>3% and >6%); 0 ignores hills", webIcon: "fa-mountain", iosIcon: "mountain.2.fill", min: 0.0, max: 3.0, step: 0.25, default: 1.0),
+            WeightConfig(key: "signed_bike_route", name: "Signed Bike Routes", description: "Modest preference bonus for OSM signed bicycle routes (LCN / RCN / NCN)", webIcon: "fa-signs-post", iosIcon: "signpost.right.fill", min: 0.7, max: 1.2, step: 0.05, default: 0.9)
         ]
         
         var newWeights: [String: Double] = [:]

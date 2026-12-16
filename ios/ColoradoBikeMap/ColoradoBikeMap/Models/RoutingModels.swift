@@ -138,17 +138,67 @@ struct RouteSegment: Codable, Identifiable, Equatable {
     let offstreetType: String?
     let bicyclesAllowed: String?
     let ebikeAllowed: String?
+    var gradePct: Double? = nil
+    var elevationGainM: Double? = nil
+    var startElevationM: Double? = nil
+    var endElevationM: Double? = nil
+    var bikeRouteNetwork: String? = nil
+    var bikeRouteName: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case coords, type, name, length, multiplier, bikestress
         case offstreetType = "offstreet_type"
         case bicyclesAllowed = "bicycles_allowed"
         case ebikeAllowed = "ebike_allowed"
+        case gradePct = "grade_pct"
+        case elevationGainM = "elevation_gain_m"
+        case startElevationM = "start_elevation_m"
+        case endElevationM = "end_elevation_m"
+        case bikeRouteNetwork = "bike_route_network"
+        case bikeRouteName = "bike_route_name"
     }
     
     var clCoordinates: [CLLocationCoordinate2D] {
         coords.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
     }
+}
+
+struct ElevationSummary: Codable, Equatable {
+    let totalAscentMeters: Double
+    let totalDescentMeters: Double
+    let minElevationMeters: Double
+    let maxElevationMeters: Double
+    let maxGradePct: Double
+
+    enum CodingKeys: String, CodingKey {
+        case totalAscentMeters = "total_ascent_meters"
+        case totalDescentMeters = "total_descent_meters"
+        case minElevationMeters = "min_elevation_meters"
+        case maxElevationMeters = "max_elevation_meters"
+        case maxGradePct = "max_grade_pct"
+    }
+
+    var totalAscentFeet: Int { Int((totalAscentMeters * 3.28084).rounded()) }
+    var totalDescentFeet: Int { Int((totalDescentMeters * 3.28084).rounded()) }
+    var minElevationFeet: Int { Int((minElevationMeters * 3.28084).rounded()) }
+    var maxElevationFeet: Int { Int((maxElevationMeters * 3.28084).rounded()) }
+}
+
+struct ElevationProfilePoint: Codable, Equatable, Identifiable {
+    var id: Double { distanceMeters }
+
+    let distanceMeters: Double
+    let elevationMeters: Double
+    let gradePct: Double
+
+    enum CodingKeys: String, CodingKey {
+        case distanceMeters = "distance_meters"
+        case elevationMeters = "elevation_meters"
+        case gradePct = "grade_pct"
+    }
+
+    var distanceMiles: Double { distanceMeters / 1609.344 }
+    var elevationFeet: Double { elevationMeters * 3.28084 }
 }
 
 /// Response payload from the `/api/route` endpoint.
@@ -158,12 +208,16 @@ struct RouteResponse: Codable, Equatable {
     let totalLengthMeters: Double
     let totalWeight: Double
     let error: String?
+    var elevationSummary: ElevationSummary? = nil
+    var elevationProfile: [ElevationProfilePoint]? = nil
 
     enum CodingKeys: String, CodingKey {
         case region, segments
         case totalLengthMeters = "total_length_meters"
         case totalWeight = "total_weight"
         case error
+        case elevationSummary = "elevation_summary"
+        case elevationProfile = "elevation_profile"
     }
 
     var continuousCoordinates: [CLLocationCoordinate2D] {

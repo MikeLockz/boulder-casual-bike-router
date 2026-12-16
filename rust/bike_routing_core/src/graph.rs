@@ -1,7 +1,7 @@
 use crate::geo::{haversine_distance, point_to_segment_distance};
 use crate::weights::{
-    compute_edge_cost, FacilityCode, InfraType, OffstreetCode, RouteWeights, StressCode,
-    FLAG_BICYCLES_PROHIBITED, FLAG_EBIKE_PROHIBITED,
+    compute_edge_cost, BikeRouteCode, FacilityCode, InfraType, OffstreetCode, RouteWeights,
+    StressCode, FLAG_BICYCLES_PROHIBITED, FLAG_EBIKE_PROHIBITED,
 };
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,10 @@ pub struct Edge {
     pub facility_type_id: u16,
     pub offstreet_type_id: u16,
     pub flags: u8,
+    pub grade_pct: f32,
+    pub elevation_gain_m: f32,
+    pub bike_route_code: BikeRouteCode,
+    pub bike_route_name_id: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,6 +158,7 @@ impl NodeGridIndex {
 pub struct RoutingGraph {
     pub node_lat: Vec<f64>,
     pub node_lon: Vec<f64>,
+    pub node_elevation_m: Vec<f32>,
     pub adj_offsets: Vec<u32>,
     pub edges: Vec<Edge>,
     pub in_offsets: Vec<u32>,
@@ -162,6 +167,7 @@ pub struct RoutingGraph {
     pub bikestress_strings: Vec<String>,
     pub facility_strings: Vec<String>,
     pub offstreet_strings: Vec<String>,
+    pub bike_route_names: Vec<String>,
     pub tag_sets: Vec<Vec<(String, String)>>,
     pub node_grid: NodeGridIndex,
     pub crossings: Vec<CrossingRecord>,
@@ -182,6 +188,13 @@ pub struct InspectedEdge {
     pub tags: Vec<(String, String)>,
     pub coords: [[f64; 2]; 2],
     pub distance_to_click_meters: f64,
+    pub grade_pct: f32,
+    pub elevation_gain_m: f32,
+    pub elevation_meters: Option<f32>,
+    pub start_elevation_m: Option<f32>,
+    pub end_elevation_m: Option<f32>,
+    pub bike_route_network: String,
+    pub bike_route_name: String,
 }
 
 impl RoutingGraph {
@@ -266,8 +279,42 @@ impl RoutingGraph {
             e.flags,
             e.way_id,
             e.length,
+            e.grade_pct as f64,
+            e.bike_route_code,
             default_weights,
         );
+
+        let raw_start_e = self
+            .node_elevation_m
+            .get(e.source as usize)
+            .copied()
+            .unwrap_or(f32::NAN);
+        let raw_end_e = self
+            .node_elevation_m
+            .get(e.target as usize)
+            .copied()
+            .unwrap_or(f32::NAN);
+        let start_elevation_m = if raw_start_e.is_finite() {
+            Some(raw_start_e)
+        } else {
+            None
+        };
+        let end_elevation_m = if raw_end_e.is_finite() {
+            Some(raw_end_e)
+        } else {
+            None
+        };
+        let elevation_meters = match (start_elevation_m, end_elevation_m) {
+            (Some(a), Some(b)) => Some((a + b) * 0.5),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let bike_route_name = self
+            .bike_route_names
+            .get(e.bike_route_name_id as usize)
+            .cloned()
+            .unwrap_or_default();
 
         Some(InspectedEdge {
             name: self.names[e.name_id as usize].clone(),
@@ -300,6 +347,13 @@ impl RoutingGraph {
                 ],
             ],
             distance_to_click_meters: min_dist,
+            grade_pct: e.grade_pct,
+            elevation_gain_m: e.elevation_gain_m,
+            elevation_meters,
+            start_elevation_m,
+            end_elevation_m,
+            bike_route_network: e.bike_route_code.as_str().to_string(),
+            bike_route_name,
         })
     }
 }

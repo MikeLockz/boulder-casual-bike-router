@@ -1,6 +1,7 @@
 pub mod builder;
 pub mod cache;
 pub mod classify;
+pub mod elevation;
 pub mod geo;
 pub mod graph;
 pub mod router;
@@ -21,8 +22,8 @@ mod tests {
         point_to_segment_distance,
     };
     use crate::weights::{
-        compute_edge_cost, FacilityCode, InfraType, OffstreetCode, RouteWeights, StressCode,
-        ARTERIAL_SIGNAL_WAIT_METERS, FLAG_DIVIDED_ARTERIAL_CROSSING, FLAG_IS_MAJOR,
+        compute_edge_cost, BikeRouteCode, FacilityCode, InfraType, OffstreetCode, RouteWeights,
+        StressCode, ARTERIAL_SIGNAL_WAIT_METERS, FLAG_DIVIDED_ARTERIAL_CROSSING, FLAG_IS_MAJOR,
         MIN_EFFECTIVE_EDGE_MULTIPLIER,
     };
     use rustc_hash::{FxHashMap, FxHashSet};
@@ -60,6 +61,8 @@ mod tests {
             0,
             123,
             100.0,
+            0.0,
+            BikeRouteCode::None,
             &w,
         );
         assert!((mult - MIN_EFFECTIVE_EDGE_MULTIPLIER).abs() < 1e-9);
@@ -77,6 +80,8 @@ mod tests {
             0,
             -1,
             15.0,
+            0.0,
+            BikeRouteCode::None,
             &w,
         );
         let (_, cost_divided) = compute_edge_cost(
@@ -87,6 +92,8 @@ mod tests {
             FLAG_DIVIDED_ARTERIAL_CROSSING,
             -1,
             15.0,
+            0.0,
+            BikeRouteCode::None,
             &w,
         );
         assert!((cost_undivided - (15.0 + ARTERIAL_SIGNAL_WAIT_METERS)).abs() < 1e-9);
@@ -132,9 +139,67 @@ mod tests {
             FLAG_IS_MAJOR,
             42,
             100.0,
+            0.0,
+            BikeRouteCode::None,
             &w,
         );
         // base capped to busy_with_lane (5.0), * facility_onstreet_lane (0.55) = 2.75
         assert!((mult - 2.75).abs() < 1e-9, "got {}", mult);
+    }
+
+    #[test]
+    fn test_hill_penalty_and_signed_route_bonus() {
+        let w = RouteWeights::default();
+        let (flat_mult, _) = compute_edge_cost(
+            InfraType::Residential,
+            FacilityCode::None,
+            StressCode::None,
+            OffstreetCode::None,
+            0,
+            10,
+            100.0,
+            0.0,
+            BikeRouteCode::None,
+            &w,
+        );
+        let (steep_mult, _) = compute_edge_cost(
+            InfraType::Residential,
+            FacilityCode::None,
+            StressCode::None,
+            OffstreetCode::None,
+            0,
+            10,
+            100.0,
+            8.0,
+            BikeRouteCode::None,
+            &w,
+        );
+        let (downhill_mult, _) = compute_edge_cost(
+            InfraType::Residential,
+            FacilityCode::None,
+            StressCode::None,
+            OffstreetCode::None,
+            0,
+            10,
+            100.0,
+            -8.0,
+            BikeRouteCode::None,
+            &w,
+        );
+        let (signed_mult, _) = compute_edge_cost(
+            InfraType::Residential,
+            FacilityCode::None,
+            StressCode::None,
+            OffstreetCode::None,
+            0,
+            10,
+            100.0,
+            0.0,
+            BikeRouteCode::Rcn,
+            &w,
+        );
+        assert!((flat_mult - downhill_mult).abs() < 1e-9);
+        assert!(steep_mult > flat_mult * 1.5, "steep={} flat={}", steep_mult, flat_mult);
+        assert!((signed_mult - flat_mult * w.signed_bike_route).abs() < 1e-9);
     }
 }

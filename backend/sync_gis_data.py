@@ -53,6 +53,16 @@ DRCOG_BIKE_INVENTORY_URL = "https://gis.drcog.org/server/rest/services/RDC/bicyc
 DRCOG_STRESS_CACHE = "drcog_bike_stress_data.json"
 DRCOG_OFFSTREET_CACHE = "drcog_bike_offstreet_data.json"
 
+# DRCOG Bicycle & Pedestrian Counts + Active Transportation Corridors (Calibration & inspection)
+DRCOG_BIKE_COUNTS_URL = "https://gis.drcog.org/server/rest/services/RDC/BICYCLE_AND_PEDESTRIAN_COUNTS/MapServer/0/query"
+DRCOG_BIKE_COUNTS_CACHE = "drcog_bike_counts.json"
+DRCOG_ACTIVE_CORRIDORS_URL = "https://gis.drcog.org/server/rest/services/RDC/ACTIVE_TRANSPORTATION_CORRIDORS/MapServer/0/query"
+DRCOG_ACTIVE_CORRIDORS_CACHE = "drcog_active_corridors.json"
+
+# COTREX Trails (Colorado Parks & Wildlife — Regional tier: priority 30)
+COTREX_TRAILS_URL = "https://services5.arcgis.com/ttNGmDvKQA7oeDQ3/arcgis/rest/services/COTREXTrails/FeatureServer/0/query"
+COTREX_OFFSTREET_CACHE = "cotrex_bike_offstreet_data.json"
+
 BROOMFIELD_STREET_STRESS_MAP = {
     "local": "Low",
     "connector": "Medium",
@@ -525,6 +535,7 @@ def normalize_boulder_county_bikelinks(feature):
     geometry = feature.get("geometry") or {}
     if geometry.get("type") not in {"LineString", "MultiLineString"}:
         return None, None
+
     cls = properties.get("BIKELINKSCLASS")
     location = str(properties.get("LOCATION") or "Boulder County").strip()
     geom = round_geometry_coords(geometry)
@@ -574,6 +585,7 @@ def normalize_boulder_county_bikelinks(feature):
     mapped = onstreet_map.get(cls)
     if not mapped:
         return None, None
+
     stress, facility_type = mapped
     return {
         "type": "Feature",
@@ -664,9 +676,11 @@ def normalize_drcog_facility(feature):
     if geometry.get("type") not in {"LineString", "MultiLineString"}:
         return None, None
 
+
     status = str(properties.get("status") or "").strip().upper()
     if status != "EXISTING":
         return None, None
+
 
     fac_type = str(properties.get("fac_type") or "").strip().upper()
     surface = str(properties.get("surface") or "").strip().upper()
@@ -756,6 +770,242 @@ def normalize_drcog_facility(feature):
             },
         }
     return None, None
+
+
+# --- COTREX Trails Normalizer (CPW Regional tier: priority 30) ---
+
+def normalize_cotrex_trail(feature):
+    """Normalize a CPW COTREX trail feature into our canonical offstreet GeoJSON schema."""
+    properties = feature.get("properties") or {}
+    geometry = feature.get("geometry") or {}
+    if geometry.get("type") not in {"LineString", "MultiLineString"}:
+        return None
+
+    bike_raw = str(properties.get("bike") or "").strip().lower()
+    if bike_raw in {"no", "n", "false", "0", "prohibited", "closed"}:
+        bicycles_allowed = "No"
+    else:
+        bicycles_allowed = "Yes"
+
+    surface_raw = str(properties.get("surface") or "").strip()
+    surface_low = surface_raw.lower()
+    if any(tok in surface_low for tok in ("paved", "asphalt", "concrete", "hard", "chip")):
+        facility_type = "Multi-Use Path"
+        comfort_class = "hard_surface"
+    elif any(
+        tok in surface_low
+        for tok in ("dirt", "gravel", "crushed", "stone", "natural", "soil", "native", "unpaved", "sand", "rock", "grass", "soft")
+    ):
+        facility_type = "Soft Surface Trail"
+        comfort_class = "soft_surface"
+    else:
+        # Unknown/blank surface on COTREX defaults to Soft Surface Trail (conservative for casual cycling)
+        facility_type = "Soft Surface Trail"
+        comfort_class = "soft_surface"
+
+    name = (
+        str(properties.get("name") or "").strip()
+        or str(properties.get("name_1") or "").strip()
+        or str(properties.get("name_2") or "").strip()
+        or "COTREX Trail"
+    )
+    manager = str(properties.get("manager") or "").strip()
+    plowed = str(properties.get("plowed") or "").strip()
+    seasonality = str(properties.get("seasonalit") or properties.get("seasonality") or "").strip()
+
+    normalized_props = {
+        "FACILITYTYPE": facility_type,
+        "BICYCLES": bicycles_allowed,
+        "EBIKE": "No" if bicycles_allowed == "No" else "Yes",
+        "NAME": name,
+        "SOURCE_REGION": "cotrex",
+        "SOURCE_PRIORITY": SOURCE_PRIORITY_REGIONAL,
+        "SOURCE_LAYER": "COTREXTrails",
+        "SOURCE_SURFACE_TYPE": surface_raw,
+        "COMFORT_CLASS": comfort_class,
+    }
+    if manager:
+        normalized_props["MANAGER"] = manager
+    if plowed:
+        normalized_props["PLOWED"] = plowed
+    if seasonality:
+        normalized_props["SEASONALITY"] = seasonality
+
+    return {
+        "type": "Feature",
+        "id": feature.get("id") or properties.get("FID"),
+        "geometry": round_geometry_coords(geometry),
+        "properties": normalized_props,
+    }
+
+
+def fetch_cotrex_data(bbox=REGIONAL_QUERY_BBOX):
+    raw_features = fetch_arcgis_geojson_pages(
+        COTREX_TRAILS_URL,
+        where="1=1",
+        out_fields="FID,name,name_1,name_2,surface,bike,type,manager,plowed,seasonalit",
+        order_by="FID",
+        bbox=bbox,
+        page_size=ARCGIS_PAGE_SIZE,
+    )
+    normalized = [item for f in raw_features if (item := normalize_cotrex_trail(f))]
+    return _build_collection(
+        normalized,
+        [COTREX_TRAILS_URL],
+        label="COTREX Trails (CPW)",
+    )
+
+
+# --- DRCOG Bike Counts & Active Transportation Corridors ---
+
+def aggregate_drcog_bike_counts(raw_features):
+    """Aggregate raw DRCOG count rows by COUNT_LOC_ID into median/mean daily bicycle volume."""
+    grouped = {}
+    for feat in raw_features:
+        props = feat.get("properties") or {}
+        geom = feat.get("geometry") or {}
+        count_type = str(props.get("COUNT_TYPE") or "").strip().lower()
+        if count_type and "bike" not in count_type and "bicycl" not in count_type:
+            continue
+        raw_total = props.get("COUNT_TOTAL")
+        if raw_total is None:
+            continue
+        try:
+            total = float(raw_total)
+        except (TypeError, ValueError):
+            continue
+        if total < 0:
+            continue
+
+        # Normalize partial-day counts cautiously only when HOURS is valid (prefer >= 8h)
+        try:
+            hours = float(props.get("HOURS") or 24.0)
+        except (TypeError, ValueError):
+            hours = 24.0
+        if hours <= 0:
+            hours = 24.0
+        daily_est = total if hours >= 20.0 else total * (24.0 / max(hours, 4.0))
+
+        coords = geom.get("coordinates") if geom.get("type") == "Point" else None
+        lon = props.get("LONG")
+        lat = props.get("LAT")
+        if (lon is None or lat is None) and isinstance(coords, list) and len(coords) >= 2:
+            lon, lat = coords[0], coords[1]
+        if lon is None or lat is None:
+            continue
+        try:
+            lon_f = round(float(lon), 6)
+            lat_f = round(float(lat), 6)
+        except (TypeError, ValueError):
+            continue
+
+        loc_id = str(props.get("COUNT_LOC_ID") or "").strip() or f"{lat_f:.5f},{lon_f:.5f}"
+        entry = grouped.get(loc_id)
+        if entry is None:
+            entry = {
+                "count_loc_id": loc_id,
+                "name": str(props.get("NAME") or "DRCOG Count Station").strip(),
+                "county": str(props.get("COUNTY") or "").strip(),
+                "data_source": str(props.get("DATA_SOURCE") or "").strip(),
+                "loc_detail": str(props.get("Loc_Detail") or "").strip(),
+                "lat": lat_f,
+                "lon": lon_f,
+                "daily_values": [],
+                "years": [],
+            }
+            grouped[loc_id] = entry
+        entry["daily_values"].append(daily_est)
+        year_str = str(props.get("YEAR") or "").strip()
+        if year_str.isdigit():
+            entry["years"].append(int(year_str))
+
+    features = []
+    for loc_id, entry in sorted(grouped.items()):
+        vals = sorted(entry["daily_values"])
+        n = len(vals)
+        mid = n // 2
+        median_v = vals[mid] if n % 2 == 1 else (vals[mid - 1] + vals[mid]) / 2.0
+        mean_v = sum(vals) / n
+        props = {
+            "COUNT_LOC_ID": loc_id,
+            "NAME": entry["name"],
+            "COUNTY": entry["county"],
+            "DATA_SOURCE": entry["data_source"],
+            "LOC_DETAIL": entry["loc_detail"],
+            "MEDIAN_DAILY_BIKES": round(median_v, 1),
+            "MEAN_DAILY_BIKES": round(mean_v, 1),
+            "SAMPLE_COUNT": n,
+            "LATEST_YEAR": max(entry["years"]) if entry["years"] else None,
+            "SOURCE_REGION": "drcog",
+        }
+        features.append({
+            "type": "Feature",
+            "id": loc_id,
+            "geometry": {"type": "Point", "coordinates": [entry["lon"], entry["lat"]]},
+            "properties": props,
+        })
+    return features
+
+
+def fetch_drcog_bike_counts(bbox=REGIONAL_QUERY_BBOX):
+    raw_features = fetch_arcgis_geojson_pages(
+        DRCOG_BIKE_COUNTS_URL,
+        where="COUNT_TYPE = 'Bicycle'",
+        out_fields="OBJECTID,NAME,COUNT_LOC_ID,COUNTY,LONG,LAT,DATA_SOURCE,HOURS,YEAR,COUNT_TOTAL,COUNT_TYPE,Loc_Detail",
+        order_by="OBJECTID",
+        bbox=bbox,
+        page_size=ARCGIS_PAGE_SIZE,
+    )
+    aggregated = aggregate_drcog_bike_counts(raw_features)
+    return _build_collection(
+        aggregated,
+        [DRCOG_BIKE_COUNTS_URL],
+        label="DRCOG Bicycle Counts",
+        validate_lines=False,
+    )
+
+
+def normalize_drcog_active_corridor(feature):
+    properties = feature.get("properties") or {}
+    geometry = feature.get("geometry") or {}
+    if geometry.get("type") not in {"LineString", "MultiLineString"}:
+        return None
+    name = str(properties.get("name") or properties.get("alt_name") or "DRCOG Active Corridor").strip()
+    if not name:
+        name = "DRCOG Active Corridor"
+    return {
+        "type": "Feature",
+        "id": feature.get("id") or properties.get("objectid"),
+        "geometry": round_geometry_coords(geometry),
+        "properties": {
+            "NAME": name,
+            "FAC_TYPE": str(properties.get("fac_type") or "").strip(),
+            "STATUS": str(properties.get("status") or "").strip(),
+            "SURFACE": str(properties.get("surface") or "").strip(),
+            "ATC": str(properties.get("atc") or "YES").strip(),
+            "ON_OFF": str(properties.get("on_off") or "").strip(),
+            "SOURCE_REGION": "drcog",
+            "SOURCE_PRIORITY": SOURCE_PRIORITY_REGIONAL,
+            "SOURCE_LAYER": "DRCOG_ATC",
+        },
+    }
+
+
+def fetch_drcog_active_corridors(bbox=REGIONAL_QUERY_BBOX):
+    raw_features = fetch_arcgis_geojson_pages(
+        DRCOG_ACTIVE_CORRIDORS_URL,
+        where="1=1",
+        out_fields="objectid,fac_type,status,name,alt_name,surface,atc,on_off",
+        order_by="objectid",
+        bbox=bbox,
+        page_size=ARCGIS_PAGE_SIZE,
+    )
+    normalized = [item for f in raw_features if (item := normalize_drcog_active_corridor(f))]
+    return _build_collection(
+        normalized,
+        [DRCOG_ACTIVE_CORRIDORS_URL],
+        label="DRCOG Active Transportation Corridors",
+    )
 
 
 # --- Fetch & Wrap Helpers ---
@@ -998,13 +1248,31 @@ def sync_drcog(backend_dir, replaced_regions):
     print(f"Saved {DRCOG_STRESS_CACHE} ({len(stress_data['features'])} features)")
     print(f"Saved {DRCOG_OFFSTREET_CACHE} ({len(offstreet_data['features'])} features)")
 
+    counts_data = fetch_drcog_bike_counts()
+    atomic_json_write(os.path.join(backend_dir, DRCOG_BIKE_COUNTS_CACHE), counts_data)
+    print(f"Saved {DRCOG_BIKE_COUNTS_CACHE} ({len(counts_data['features'])} stations)")
+
+    corridors_data = fetch_drcog_active_corridors()
+    atomic_json_write(os.path.join(backend_dir, DRCOG_ACTIVE_CORRIDORS_CACHE), corridors_data)
+    print(f"Saved {DRCOG_ACTIVE_CORRIDORS_CACHE} ({len(corridors_data['features'])} features)")
+
+
+def sync_cotrex(backend_dir, replaced_regions):
+    cotrex_data = fetch_cotrex_data()
+    atomic_json_write(os.path.join(backend_dir, COTREX_OFFSTREET_CACHE), cotrex_data)
+    replaced_regions.add(UNIFIED_GRAPH_ID)
+    print(f"Saved {COTREX_OFFSTREET_CACHE} ({len(cotrex_data['features'])} features)")
+
 
 def main():
     parser = argparse.ArgumentParser(description="Refresh validated routing GIS caches")
     parser.add_argument("--boulder", action="store_true", help="refresh City of Boulder GIS caches")
     parser.add_argument("--broomfield", action="store_true", help="refresh City & County of Broomfield GIS caches")
     parser.add_argument("--boulder-county", action="store_true", help="refresh Boulder County BLTS, BikeLinks, and Trails caches")
-    parser.add_argument("--drcog", action="store_true", help="refresh DRCOG Regional Bicycle Facility Inventory caches")
+    parser.add_argument("--drcog", action="store_true", help="refresh DRCOG Regional Bicycle Facility Inventory, Counts, and Active Corridors caches")
+    parser.add_argument("--drcog-calibration", action="store_true", help="refresh only DRCOG Bike Counts and Active Transportation Corridors caches")
+    parser.add_argument("--cotrex", action="store_true", help="refresh CPW COTREX Trails cache")
+    parser.add_argument("--elevation", action="store_true", help="refresh USGS 3DEP 1/3 arc-second compact elevation grid")
     parser.add_argument("--build-tiles", action="store_true", help="rebuild bike-routes.pmtiles vector tiles")
     parser.add_argument("--no-build-tiles", action="store_true", help="skip rebuilding bike-routes.pmtiles after GIS sync")
     args = parser.parse_args()
@@ -1014,12 +1282,22 @@ def main():
     want_broomfield = getattr(args, "broomfield", False) is True
     want_boulder_county = getattr(args, "boulder_county", False) is True
     want_drcog = getattr(args, "drcog", False) is True
-    want_tiles_only = getattr(args, "build_tiles", False) is True and not any(
-        [want_boulder, want_broomfield, want_boulder_county, want_drcog]
-    )
+    want_drcog_cal = getattr(args, "drcog_calibration", False) is True
+    want_cotrex = getattr(args, "cotrex", False) is True
+    want_elevation = getattr(args, "elevation", False) is True
+    any_data_flag = any([
+        want_boulder,
+        want_broomfield,
+        want_boulder_county,
+        want_drcog,
+        want_drcog_cal,
+        want_cotrex,
+        want_elevation,
+    ])
+    want_tiles_only = getattr(args, "build_tiles", False) is True and not any_data_flag
 
-    if not want_tiles_only and not any([want_boulder, want_broomfield, want_boulder_county, want_drcog]):
-        want_boulder = want_broomfield = want_boulder_county = want_drcog = True
+    if not want_tiles_only and not any_data_flag:
+        want_boulder = want_broomfield = want_boulder_county = want_drcog = want_cotrex = True
 
     replaced_regions = set()
     try:
@@ -1031,6 +1309,20 @@ def main():
             sync_boulder_county(backend_dir, replaced_regions)
         if want_drcog:
             sync_drcog(backend_dir, replaced_regions)
+        elif want_drcog_cal:
+            counts_data = fetch_drcog_bike_counts()
+            atomic_json_write(os.path.join(backend_dir, DRCOG_BIKE_COUNTS_CACHE), counts_data)
+            print(f"Saved {DRCOG_BIKE_COUNTS_CACHE} ({len(counts_data['features'])} stations)")
+            corridors_data = fetch_drcog_active_corridors()
+            atomic_json_write(os.path.join(backend_dir, DRCOG_ACTIVE_CORRIDORS_CACHE), corridors_data)
+            print(f"Saved {DRCOG_ACTIVE_CORRIDORS_CACHE} ({len(corridors_data['features'])} features)")
+        if want_cotrex:
+            sync_cotrex(backend_dir, replaced_regions)
+        if want_elevation:
+            from sync_elevation_data import sync_elevation_data
+
+            sync_elevation_data(backend_dir=backend_dir)
+            replaced_regions.add(UNIFIED_GRAPH_ID)
     finally:
         if replaced_regions:
             replaced_regions.add(UNIFIED_GRAPH_ID)

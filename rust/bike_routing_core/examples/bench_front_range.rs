@@ -21,11 +21,14 @@ fn main() {
         format!("{}/broomfield_bike_offstreet_data.json", base),
         format!("{}/boulder_county_bike_offstreet_data.json", base),
         format!("{}/drcog_bike_offstreet_data.json", base),
+        format!("{}/cotrex_bike_offstreet_data.json", base),
     ];
+    let elev_path = format!("{}/front_range_elevation_grid.bin", base);
 
     let weights = RouteWeights::default();
     let t0 = Instant::now();
-    let g = build_graph_from_files(&osm, &stress, &offstreet, &weights).expect("build failed");
+    let g = build_graph_from_files(&osm, &stress, &offstreet, &weights, Some(&elev_path))
+        .expect("build failed");
     let build_s = t0.elapsed().as_secs_f64();
     println!(
         "Built front_range in {:.2}s: {} nodes, {} edges, {} crossings, {} tag_sets",

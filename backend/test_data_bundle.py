@@ -141,9 +141,137 @@ class DataBundleAndSlimmingTests(unittest.TestCase):
         manifest = data_bundle.load_manifest(data_bundle.DEFAULT_MANIFEST_PATH)
         self.assertTrue(manifest["url"].startswith("https://github.com/"))
         self.assertEqual(len(manifest["sha256"]), 64)
-        self.assertEqual(set(manifest["files"].keys()), set(data_bundle.BUNDLE_FILENAMES))
+        manifest_keys = set(manifest["files"].keys())
+        self.assertTrue(set(data_bundle.BUNDLE_FILENAMES).issubset(manifest_keys))
+        self.assertTrue(manifest_keys.issubset(set(data_bundle.ALL_BUNDLE_FILENAMES)))
         for filename, digest in manifest["files"].items():
             self.assertEqual(len(digest), 64, f"Bad SHA256 length for {filename}")
+
+    def test_normalize_cotrex_trail_surface_and_bike_flags(self):
+        paved = sync_gis_data.normalize_cotrex_trail({
+            "id": 101,
+            "geometry": {"type": "LineString", "coordinates": [[-105.25123456, 40.01123456], [-105.252, 40.012]]},
+            "properties": {
+                "name": "Boulder Creek Path",
+                "surface": "paved",
+                "bike": "yes",
+                "manager": "City of Boulder",
+                "plowed": "yes",
+                "seasonalit": "year-round",
+            },
+        })
+        self.assertIsNotNone(paved)
+        self.assertEqual(paved["properties"]["FACILITYTYPE"], "Multi-Use Path")
+        self.assertEqual(paved["properties"]["BICYCLES"], "Yes")
+        self.assertEqual(paved["properties"]["SOURCE_PRIORITY"], sync_gis_data.SOURCE_PRIORITY_REGIONAL)
+        self.assertEqual(paved["properties"]["MANAGER"], "City of Boulder")
+        self.assertEqual(paved["properties"]["PLOWED"], "yes")
+        self.assertEqual(paved["properties"]["SEASONALITY"], "year-round")
+
+        prohibited = sync_gis_data.normalize_cotrex_trail({
+            "id": 102,
+            "geometry": {"type": "LineString", "coordinates": [[-105.28, 40.00], [-105.29, 40.00]]},
+            "properties": {"name": "Royal Arch Trail", "surface": "dirt", "bike": "no", "manager": "OSMP"},
+        })
+        self.assertEqual(prohibited["properties"]["FACILITYTYPE"], "Soft Surface Trail")
+        self.assertEqual(prohibited["properties"]["BICYCLES"], "No")
+
+    def test_aggregate_drcog_bike_counts_and_corridors(self):
+        raw_counts = [
+            {
+                "geometry": {"type": "Point", "coordinates": [-105.27, 40.015]},
+                "properties": {
+                    "COUNT_LOC_ID": "001",
+                    "NAME": "Boulder Creek",
+                    "COUNTY": "Boulder",
+                    "COUNT_TYPE": "Bicycle",
+                    "COUNT_TOTAL": 400,
+                    "HOURS": 24,
+                    "YEAR": "2022",
+                },
+            },
+            {
+                "geometry": {"type": "Point", "coordinates": [-105.27, 40.015]},
+                "properties": {
+                    "COUNT_LOC_ID": "001",
+                    "NAME": "Boulder Creek",
+                    "COUNTY": "Boulder",
+                    "COUNT_TYPE": "Bicycle",
+                    "COUNT_TOTAL": 600,
+                    "HOURS": 24,
+                    "YEAR": "2023",
+                },
+            },
+            {
+                "geometry": {"type": "Point", "coordinates": [-105.27, 40.015]},
+                "properties": {
+                    "COUNT_LOC_ID": "001",
+                    "NAME": "Boulder Creek",
+                    "COUNT_TYPE": "Pedestrian",
+                    "COUNT_TOTAL": 9999,
+                    "HOURS": 24,
+                },
+            },
+        ]
+        agg = sync_gis_data.aggregate_drcog_bike_counts(raw_counts)
+        self.assertEqual(len(agg), 1)
+        self.assertEqual(agg[0]["properties"]["MEDIAN_DAILY_BIKES"], 500.0)
+        self.assertEqual(agg[0]["properties"]["MEAN_DAILY_BIKES"], 500.0)
+        self.assertEqual(agg[0]["properties"]["SAMPLE_COUNT"], 2)
+        self.assertEqual(agg[0]["properties"]["LATEST_YEAR"], 2023)
+
+    def test_osm_bike_route_relation_propagation(self):
+        elements = [
+            {"type": "node", "id": 1, "lat": 40.01, "lon": -105.27},
+            {"type": "node", "id": 2, "lat": 40.02, "lon": -105.27},
+            {"type": "way", "id": 500, "nodes": [1, 2], "tags": {"highway": "cycleway", "name": "US 36 Path"}},
+            {
+                "type": "relation",
+                "id": 99,
+                "members": [{"type": "way", "ref": 500, "role": ""}],
+                "tags": {"type": "route", "route": "bicycle", "network": "rcn", "name": "US 36 Bikeway", "ref": "B36"},
+            },
+        ]
+        merged = sync_osm_data.merge_and_dedupe_elements([elements])
+        ways = [el for el in merged if el["type"] == "way"]
+        self.assertEqual(len(ways), 1)
+        self.assertEqual(ways[0]["tags"]["bike_route_network"], "rcn")
+        self.assertEqual(ways[0]["tags"]["bike_route_name"], "US 36 Bikeway")
+        self.assertEqual(ways[0]["tags"]["bike_route_ref"], "B36")
+
+    def test_elevation_grid_round_trip_and_grade_smoothing(self):
+        from array import array
+        from elevation_grid import (
+            ElevationGrid,
+            compute_grade_modifier,
+            compute_smoothed_edge_grade,
+            quantize_elevation_m,
+        )
+
+        # 2x2 grid: SW=1600m, SE=1620m, NW=1640m, NE=1660m
+        q = array("H", [
+            quantize_elevation_m(1600.0),
+            quantize_elevation_m(1620.0),
+            quantize_elevation_m(1640.0),
+            quantize_elevation_m(1660.0),
+        ])
+        grid = ElevationGrid(2, 2, 40.0, -105.3, 0.01, 0.01, 1000.0, 0.1, q)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "test_elev.bin")
+            grid.save(path)
+            loaded = ElevationGrid.load(path)
+            self.assertIsNotNone(loaded)
+            self.assertAlmostEqual(loaded.sample(40.005, -105.295), 1630.0, places=2)
+            self.assertIsNone(loaded.sample(39.0, -105.0))
+
+        # Short edge (<15m) should smooth grade over 15m run
+        grade_short, gain_short = compute_smoothed_edge_grade(1600.0, 1601.5, 5.0)
+        self.assertAlmostEqual(grade_short, 10.0, places=2)
+        self.assertAlmostEqual(gain_short, 1.5, places=2)
+        # Flat/downhill has 1.0 modifier; steep uphill >6% has penalty
+        self.assertEqual(compute_grade_modifier(2.5, 1.0), 1.0)
+        self.assertEqual(compute_grade_modifier(-5.0, 1.0), 1.0)
+        self.assertGreater(compute_grade_modifier(7.5, 1.0), 1.5)
 
     def test_extract_and_verify_tar_round_trip_and_security_rejections(self):
         sample_a = b'{"elements":[]}'

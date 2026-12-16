@@ -56,6 +56,11 @@ backend/bike_routing_core*.dylib
 
 # Front Range OSM/GIS data blobs and vector tiles (fetched via tools/data_bundle.py from backend/data_bundle.json)
 backend/*_data.json
+backend/drcog_bike_counts.json
+backend/drcog_active_corridors.json
+backend/front_range_elevation_grid.bin
 backend/bike-routes.pmtiles
+*.tif
+*.tiff
 front-range-data-*.tar.zst
 front-range-data-*.tar.zst.sha256

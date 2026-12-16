@@ -19,6 +19,12 @@ pub struct RouteSegment {
     pub offstreet_type: String,
     pub bicycles_allowed: String,
     pub ebike_allowed: String,
+    pub grade_pct: f32,
+    pub elevation_gain_m: f32,
+    pub start_elevation_m: Option<f32>,
+    pub end_elevation_m: Option<f32>,
+    pub bike_route_network: String,
+    pub bike_route_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +173,8 @@ pub fn astar_edge_path(
                 e.flags,
                 e.way_id,
                 e.length,
+                e.grade_pct as f64,
+                e.bike_route_code,
                 weights,
             );
             let tentative_g = g_score + edge_cost;
@@ -246,10 +254,37 @@ pub fn route_through_points(
                 e.flags,
                 e.way_id,
                 e.length,
+                e.grade_pct as f64,
+                e.bike_route_code,
                 weights,
             );
             total_length += e.length;
             total_weight += cost;
+            let raw_start_e = graph
+                .node_elevation_m
+                .get(e.source as usize)
+                .copied()
+                .unwrap_or(f32::NAN);
+            let raw_end_e = graph
+                .node_elevation_m
+                .get(e.target as usize)
+                .copied()
+                .unwrap_or(f32::NAN);
+            let start_elevation_m = if raw_start_e.is_finite() {
+                Some(raw_start_e)
+            } else {
+                None
+            };
+            let end_elevation_m = if raw_end_e.is_finite() {
+                Some(raw_end_e)
+            } else {
+                None
+            };
+            let bike_route_name = graph
+                .bike_route_names
+                .get(e.bike_route_name_id as usize)
+                .cloned()
+                .unwrap_or_default();
             segments.push(RouteSegment {
                 coords: [
                     [
@@ -277,6 +312,12 @@ pub fn route_through_points(
                 } else {
                     "Yes".to_string()
                 },
+                grade_pct: e.grade_pct,
+                elevation_gain_m: e.elevation_gain_m,
+                start_elevation_m,
+                end_elevation_m,
+                bike_route_network: e.bike_route_code.as_str().to_string(),
+                bike_route_name,
             });
         }
     }

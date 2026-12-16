@@ -1,11 +1,11 @@
 {
-  "version": "2026-12-16-v2",
-  "tag": "front-range-data-2026-12-16-v2",
-  "asset": "front-range-data-2026-12-16-v2.tar.zst",
-  "url": "https://github.com/MikeLockz/colorado-bike-map/releases/download/front-range-data-2026-12-16-v2/front-range-data-2026-12-16-v2.tar.zst",
-  "sha256": "f3a446d73ff7523cedb01dd622b79a71e78dfd771fd6794501d9e437ae4db1ae",
-  "compressed_bytes": 12545484,
-  "uncompressed_bytes": 114506342,
+  "version": "2026-12-16-v3",
+  "tag": "front-range-data-2026-12-16-v3",
+  "asset": "front-range-data-2026-12-16-v3.tar.zst",
+  "url": "https://github.com/MikeLockz/colorado-bike-map/releases/download/front-range-data-2026-12-16-v3/front-range-data-2026-12-16-v3.tar.zst",
+  "sha256": "6e14ff01887416d3e75e91d4f3628be8e13c1698e3673c11215c0c00b485619f",
+  "compressed_bytes": 15137165,
+  "uncompressed_bytes": 123868488,
   "files": {
     "bike-routes.pmtiles": "71662af7106a05e75b7d0dc5f958d45f20fe5b559bbb6e34c61aa3be1e068380",
     "boulder_bike_offstreet_data.json": "db0cc5718d017b4c66f1a9bf0492cad132932b29154b489ee77dfaf52f4da8db",
@@ -21,8 +21,12 @@
     "broomfield_place_osm_data.json": "e47b04f0472aa9a4f9201f9b4b54616d86d527ccf76c1ed49341ec6efb4617d6",
     "broomfield_playground_data.json": "13bf0a700e45db7f392c5cc81a2ba69d9ae48e00e6fc3719d98a642c6b34ea48",
     "corridor_place_osm_data.json": "bb04aeb40653eb37f36f3fb5b740909fb21aabad73bd4c91c6fc0405ff1dc58a",
+    "cotrex_bike_offstreet_data.json": "f4765d4967a964ee9ef3918e2f12443beaf1504b5423ea12a7c74c938f6d44fc",
+    "drcog_active_corridors.json": "1a808de56dc23016dd78c0b4c4fd90805f8d946ca92c31f0da3ec1868ffd47f5",
+    "drcog_bike_counts.json": "a225773beaf8e50e652611f8dd32e37c27580cce2f467c4a8ffec85114bbfb95",
     "drcog_bike_offstreet_data.json": "e617a9e6e9c2e214ca8d822b1b88d93febffade346bd3d8d88699e62a0b40c70",
     "drcog_bike_stress_data.json": "df30d80dc0b0822bb0ff0053a035da5e3d12b9fc97ff623ae3c9b99d322ab3cb",
-    "front_range_corridor_osm_data.json": "df8d0a53a97fdac78bdca46b632a8adda614f2a55ea0fcfc1e98ae12d8bbf18c"
+    "front_range_corridor_osm_data.json": "df8d0a53a97fdac78bdca46b632a8adda614f2a55ea0fcfc1e98ae12d8bbf18c",
+    "front_range_elevation_grid.bin": "c77f1a03d071ea0546882745fb5bc155d7e0655e25454b70f04874d16d0e113f"
   }
 }

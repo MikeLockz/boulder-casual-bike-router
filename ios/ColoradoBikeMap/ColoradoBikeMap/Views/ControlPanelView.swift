@@ -19,6 +19,8 @@ struct ControlPanelView: View {
     // Route metrics & triggers
     let routeDistance: Double? // in miles
     let routeCost: Double?
+    var elevationSummary: ElevationSummary? = nil
+    var elevationProfile: [ElevationProfilePoint]? = nil
     let maneuvers: [Maneuver]
     let onStartNavigation: () -> Void
     let onSelectPreset: (PresetConfig) -> Void
@@ -318,6 +320,13 @@ struct ControlPanelView: View {
                 }
                 .padding(.top, 4)
             }
+
+            if let summary = elevationSummary {
+                ElevationProfileChartView(
+                    summary: summary,
+                    profile: elevationProfile ?? []
+                )
+            }
         }
         .padding(12)
         .background(Color.white.opacity(0.06))
@@ -343,5 +352,114 @@ struct RoundedCorner: Shape {
     func path(in rect: CGRect) -> Path {
         let path = UIBezierPath(roundedRect: rect, byRoundingCorners: corners, cornerRadii: CGSize(width: radius, height: radius))
         return Path(path.cgPath)
+    }
+}
+
+/// Compact, responsive elevation summary & grade-colored profile chart for route cards.
+struct ElevationProfileChartView: View {
+    let summary: ElevationSummary
+    let profile: [ElevationProfilePoint]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Image(systemName: "mountain.2.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.emeraldGreen)
+                    Text("↑ \(summary.totalAscentFeet) ft")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.onSurface)
+                    Text("↓ \(summary.totalDescentFeet) ft")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.onSurfaceVariant)
+                }
+
+                Spacer()
+
+                Text(String(format: "Max %.1f%%", summary.maxGradePct))
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.amberGold)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.amberGold.opacity(0.14))
+                    .clipShape(Capsule())
+            }
+
+            if profile.count >= 2 {
+                VStack(spacing: 2) {
+                    Canvas { context, size in
+                        let totalDist = max(1.0, profile.last?.distanceMeters ?? 1.0)
+                        let elevs = profile.map(\.elevationMeters)
+                        let minE = elevs.min() ?? 0.0
+                        let maxE = elevs.max() ?? 1.0
+                        let span = max(15.0, maxE - minE)
+                        let minPlot = minE - span * 0.08
+                        let plotSpan = max(1.0, (maxE + span * 0.08) - minPlot)
+
+                        let padX: CGFloat = 2
+                        let padTop: CGFloat = 4
+                        let padBottom: CGFloat = 4
+                        let plotW = max(1, size.width - padX * 2)
+                        let plotH = max(1, size.height - padTop - padBottom)
+
+                        let points: [CGPoint] = profile.map { pt in
+                            let x = padX + CGFloat(pt.distanceMeters / totalDist) * plotW
+                            let normY = (pt.elevationMeters - minPlot) / plotSpan
+                            let y = padTop + CGFloat(1.0 - normY) * plotH
+                            return CGPoint(x: x, y: y)
+                        }
+
+                        var fillPath = Path()
+                        if let first = points.first, let last = points.last {
+                            fillPath.move(to: CGPoint(x: first.x, y: padTop + plotH))
+                            for p in points {
+                                fillPath.addLine(to: p)
+                            }
+                            fillPath.addLine(to: CGPoint(x: last.x, y: padTop + plotH))
+                            fillPath.closeSubpath()
+                            context.fill(
+                                fillPath,
+                                with: .linearGradient(
+                                    Gradient(colors: [Color.cyanTeal.opacity(0.28), Color.cyanTeal.opacity(0.03)]),
+                                    startPoint: CGPoint(x: 0, y: padTop),
+                                    endPoint: CGPoint(x: 0, y: padTop + plotH)
+                                )
+                            )
+                        }
+
+                        for i in 1..<points.count {
+                            var segPath = Path()
+                            segPath.move(to: points[i - 1])
+                            segPath.addLine(to: points[i])
+                            let g = profile[i].gradePct
+                            let color: Color = g > 6.0 ? .crimsonRed : (g > 3.0 ? .amberGold : .emeraldGreen)
+                            context.stroke(segPath, with: .color(color), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                        }
+                    }
+                    .frame(height: 54)
+
+                    HStack {
+                        Text("\(summary.minElevationFeet) – \(summary.maxElevationFeet) ft")
+                            .font(.system(size: 10))
+                            .foregroundColor(.onSurfaceVariant)
+                        Spacer()
+                        if let totalMi = profile.last?.distanceMiles {
+                            Text(String(format: "%.1f mi", totalMi))
+                                .font(.system(size: 10))
+                                .foregroundColor(.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.white.opacity(0.04))
+        .cornerRadius(10)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
     }
 }

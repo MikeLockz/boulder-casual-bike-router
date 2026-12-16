@@ -79,7 +79,7 @@ struct WeightSlidersView: View {
                     }
                 }
                 Spacer()
-                Text(String(format: "%.1fx", weights[w.key] ?? w.default))
+                Text(String(format: w.step < 0.1 ? "%.2fx" : "%.1fx", weights[w.key] ?? w.default))
                     .font(.subheadline)
                     .fontWeight(.bold)
                     .foregroundColor(infraColor(for: w.key))
@@ -106,6 +106,8 @@ struct WeightSlidersView: View {
         case "sidewalk": return .cyanTeal
         case "busy_with_lane": return .deepOrange
         case "busy_with_sharrow": return .crimsonRed
+        case "hill_penalty": return .amberGold
+        case "signed_bike_route": return .cyanTeal
         default: return .purpleAccent
         }
     }

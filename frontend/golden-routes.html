@@ -1199,6 +1199,19 @@ function renderDashboard(data) {
       ? `Crossings: ${escapeHtml(crossingNames.join(", "))}`
       : `Segments: ${(route.segments || []).length} merged · ${escapeHtml(route.region || "front_range")}`;
 
+    const elevSummary = route.elevation_summary || null;
+    const elevMetricsHtml = elevSummary
+      ? `<span>↑ <strong>${Math.round((elevSummary.total_ascent_meters || 0) * 3.28084)}</strong> ft</span>
+         <span>max <strong>${Number(elevSummary.max_grade_pct || 0).toFixed(1)}%</strong></span>`
+      : "";
+    const corrCov = route.corridor_coverage || null;
+    const corrMetricsHtml = corrCov
+      ? `<span>ATC <strong>${Number(corrCov.active_corridor_pct || 0).toFixed(0)}%</strong></span>` +
+        (corrCov.nearby_count_stations > 0
+          ? `<span>DRCOG cnts <strong>${corrCov.nearby_count_stations}</strong></span>`
+          : "")
+      : "";
+
     card.innerHTML = `
       <div class="card-head">
         <div class="card-title-row">
@@ -1211,6 +1224,8 @@ function renderDashboard(data) {
           <span>sep <strong>${route.sep_pct.toFixed(1)}%</strong></span>
           <span>busy <strong>${Math.round(route.busy_road_m)}m</strong></span>
           <span>unsafe_x <strong>${route.unsafe_crossings}</strong></span>
+          ${elevMetricsHtml}
+          ${corrMetricsHtml}
         </div>
       </div>
       <div class="map-wrap">
