@@ -138,11 +138,15 @@ BOULDER_KEEP_PROPERTIES = {
     "boulder_bike_stress_data.json": (
         "BIKESTRESS",
         "FACILITYTYPE",
+        "STREETNAME",
+        "NAME",
         "SOURCE_PRIORITY",
         "SOURCE_REGION",
     ),
     "boulder_bike_offstreet_data.json": (
         "FACILITYTYPE",
+        "NAME",
+        "STREETNAME",
         "BICYCLES",
         "EBIKE",
         "COMFORT_CLASS",
@@ -928,6 +932,8 @@ def main():
     parser.add_argument("--broomfield", action="store_true", help="refresh City & County of Broomfield GIS caches")
     parser.add_argument("--boulder-county", action="store_true", help="refresh Boulder County BLTS, BikeLinks, and Trails caches")
     parser.add_argument("--drcog", action="store_true", help="refresh DRCOG Regional Bicycle Facility Inventory caches")
+    parser.add_argument("--build-tiles", action="store_true", help="rebuild bike-routes.pmtiles vector tiles")
+    parser.add_argument("--no-build-tiles", action="store_true", help="skip rebuilding bike-routes.pmtiles after GIS sync")
     args = parser.parse_args()
     backend_dir = os.path.dirname(os.path.abspath(__file__))
 
@@ -935,8 +941,11 @@ def main():
     want_broomfield = getattr(args, "broomfield", False) is True
     want_boulder_county = getattr(args, "boulder_county", False) is True
     want_drcog = getattr(args, "drcog", False) is True
+    want_tiles_only = getattr(args, "build_tiles", False) is True and not any(
+        [want_boulder, want_broomfield, want_boulder_county, want_drcog]
+    )
 
-    if not any([want_boulder, want_broomfield, want_boulder_county, want_drcog]):
+    if not want_tiles_only and not any([want_boulder, want_broomfield, want_boulder_county, want_drcog]):
         want_boulder = want_broomfield = want_boulder_county = want_drcog = True
 
     replaced_regions = set()
@@ -955,6 +964,15 @@ def main():
         for region_id in sorted(replaced_regions):
             success, reason = invalidate_graph_cache(region_id)
             print(f"Proactive cache invalidation for {region_id}: {reason}")
+
+    should_build_tiles = (
+        getattr(args, "build_tiles", False)
+        or (bool(replaced_regions) and not getattr(args, "no_build_tiles", False))
+    )
+    if should_build_tiles:
+        from build_tiles import build_bike_routes_tiles
+
+        build_bike_routes_tiles()
 
 
 if __name__ == "__main__":

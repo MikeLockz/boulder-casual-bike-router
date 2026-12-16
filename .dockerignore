@@ -19,6 +19,7 @@
 !pb_hooks/
 !pb_hooks/**
 backend/*_data.json
+backend/bike-routes.pmtiles
 backend/.graph_cache/**
 **/__pycache__/**
 **/*.pyc

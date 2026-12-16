@@ -54,5 +54,8 @@ rust/bike_routing_core/target/
 backend/bike_routing_core*.so
 backend/bike_routing_core*.dylib
 
-# Front Range OSM/GIS data blobs (fetched via tools/data_bundle.py from backend/data_bundle.json)
+# Front Range OSM/GIS data blobs and vector tiles (fetched via tools/data_bundle.py from backend/data_bundle.json)
 backend/*_data.json
+backend/bike-routes.pmtiles
+front-range-data-*.tar.zst
+front-range-data-*.tar.zst.sha256

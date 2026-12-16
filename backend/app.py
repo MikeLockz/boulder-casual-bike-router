@@ -66,6 +66,9 @@ from analytics_summary import (
     resolve_time_window,
     verify_analytics_summary_auth,
 )
+from map_tiles import create_map_tiles_blueprint, get_map_config_metadata
+
+app.register_blueprint(create_map_tiles_blueprint())
 
 try:
     import bike_routing_core as _rust_routing
@@ -2522,6 +2525,16 @@ def _deduplicate_bike_route_candidates(candidates, city_sidewalk_grid):
     return kept
 
 
+def _clean_bike_route_name(*candidates, fallback="Unnamed Route"):
+    for raw in candidates:
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if text and text.lower() not in {"unknown", "none", "null", "n/a"}:
+            return text
+    return fallback
+
+
 def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=True):
     """Load, priority-deduplicate, and filter official bike routes data into a display FeatureCollection."""
     layer_type = "grouped display" if simplify else "full-detail"
@@ -2556,7 +2569,7 @@ def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=T
                     continue
                 priority = int(props.get("SOURCE_PRIORITY") or 20)
                 category = bike_route_display_category(fac_type)
-                name = props.get("STREETNAME") or props.get("NAME") or "Unnamed Street"
+                name = _clean_bike_route_name(props.get("STREETNAME"), props.get("NAME"), fallback="Unnamed Street")
                 for line in bike_route_geometry_paths(geom):
                     if isinstance(line, list) and len(line) >= 2:
                         candidates.append({
@@ -2600,7 +2613,7 @@ def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=T
                 # Dedicated city on-street bike lane layers (priority 10) take precedence over
                 # on-street bike lane copies duplicated inside trails layers (sub-priority 15).
                 eff_priority = 15 if (priority <= 10 and category != "paths") else priority
-                name = props.get("NAME") or props.get("STREETNAME") or "Unnamed Path"
+                name = _clean_bike_route_name(props.get("NAME"), props.get("STREETNAME"), fallback="Unnamed Path")
                 for line in bike_route_geometry_paths(geom):
                     if isinstance(line, list) and len(line) >= 2:
                         candidates.append({
@@ -2627,6 +2640,7 @@ def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=T
                 "coordinates": coords,
             },
             "properties": {
+                "route_category": item["category"],
                 "FACILITYTYPE": item["facility_type"],
                 "name": item["name"],
             },
@@ -3709,7 +3723,8 @@ def get_config():
                 "capabilities": config["capabilities"],
             }
             for idx, (r_id, config) in enumerate(REGIONS.items())
-        }
+        },
+        **get_map_config_metadata(request),
     }
     try:
         resp = requests.get(f"{pb_url}/api/collections/global_configs/records", timeout=2)
@@ -3992,6 +4007,44 @@ def get_playgrounds():
         return jsonify([]), 200
 
 _bike_routes_json_cache = {}
+BIKE_ROUTES_CACHE_CONTROL = "public, max-age=3600, stale-while-revalidate=86400"
+BIKE_ROUTES_FULL_CACHE_CONTROL = "public, max-age=300"
+
+
+def _compute_payload_etag(payload_str):
+    digest = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()[:24]
+    return f'"{digest}"'
+
+
+def _normalize_etag_token(token):
+    cleaned = (token or "").strip()
+    if cleaned.startswith("W/") or cleaned.startswith("w/"):
+        cleaned = cleaned[2:].strip()
+    return cleaned
+
+
+def _etag_matches_if_none_match(header_value, etag):
+    if not header_value or not etag:
+        return False
+    target = _normalize_etag_token(etag)
+    for part in header_value.split(","):
+        candidate = part.strip()
+        if candidate == "*":
+            return True
+        if _normalize_etag_token(candidate) == target:
+            return True
+    return False
+
+
+def _build_cached_json_response(payload_str, etag, cache_control):
+    headers = {
+        "ETag": etag,
+        "Cache-Control": cache_control,
+        "Vary": "Accept-Encoding",
+    }
+    if _etag_matches_if_none_match(request.headers.get("If-None-Match"), etag):
+        return Response(status=304, headers=headers)
+    return Response(payload_str, mimetype="application/json", headers=headers)
 
 
 @app.route("/api/bike-routes", methods=["GET"])
@@ -4005,22 +4058,26 @@ def get_bike_routes():
     if detail == "full":
         target = UNIFIED_GRAPH_ID if UNIFIED_GRAPH_ID in bike_routes_geojson_by_region else region_id
         payload = json.dumps(build_bike_routes_geojson(target, simplify=False, store=False), separators=(",", ":"))
-        return Response(payload, mimetype="application/json")
+        return _build_cached_json_response(payload, _compute_payload_etag(payload), BIKE_ROUTES_FULL_CACHE_CONTROL)
 
     geojson = bike_routes_geojson_by_region.get(region_id) or bike_routes_geojson_by_region.get(UNIFIED_GRAPH_ID)
     if geojson is None:
-        return jsonify({"type": "FeatureCollection", "features": []})
-
-    if isinstance(geojson, str):
-        return Response(geojson, mimetype="application/json")
+        return Response(
+            '{"type":"FeatureCollection","features":[]}',
+            mimetype="application/json",
+            headers={"Cache-Control": "no-cache", "Vary": "Accept-Encoding"},
+        )
 
     cache_key = id(geojson)
-    cached_payload = _bike_routes_json_cache.get(cache_key)
-    if cached_payload is None:
-        cached_payload = json.dumps(geojson, separators=(",", ":"))
+    cached_entry = _bike_routes_json_cache.get(cache_key)
+    if cached_entry is None:
+        payload_str = geojson if isinstance(geojson, str) else json.dumps(geojson, separators=(",", ":"))
+        cached_entry = (payload_str, _compute_payload_etag(payload_str))
         _bike_routes_json_cache.clear()
-        _bike_routes_json_cache[cache_key] = cached_payload
-    return Response(cached_payload, mimetype="application/json")
+        _bike_routes_json_cache[cache_key] = cached_entry
+
+    cached_payload, etag = cached_entry
+    return _build_cached_json_response(cached_payload, etag, BIKE_ROUTES_CACHE_CONTROL)
 
 # Simple CORS support for development
 @app.after_request
@@ -4028,7 +4085,8 @@ def add_cors_headers(response):
     if request.path.startswith("/internal/"):
         return response
     response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Client-Source, X-Client-Session-Id, X-Client-Event-Id, X-Guest-Id, X-Guest-Token"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, If-None-Match, X-Client-Source, X-Client-Session-Id, X-Client-Event-Id, X-Guest-Id, X-Guest-Token"
+    response.headers["Access-Control-Expose-Headers"] = "ETag"
     response.headers["Access-Control-Allow-Methods"] = "POST, GET, PATCH, PUT, DELETE, OPTIONS"
     return response
 
