@@ -21,6 +21,10 @@ struct HouseholdAuthMethods: Decodable {
 
 enum HouseholdOAuthRequest {
     static let redirectURI = "com.lockdev.coloradobikemap:/oauth2redirect"
+    static let allowedAuthorizationHosts: Set<String> = [
+        "id.lockdev.com",
+        "authelia.lockdev.com"
+    ]
 
     static func randomToken() throws -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
@@ -37,7 +41,10 @@ enum HouseholdOAuthRequest {
 
     static func authorizationURL(providerURL: String, state: String, verifier: String) throws -> URL {
         guard var components = URLComponents(string: providerURL),
-              components.scheme == "https", components.host == "authelia.lockdev.com",
+              components.scheme?.lowercased() == "https",
+              let host = components.host?.lowercased(),
+              allowedAuthorizationHosts.contains(host),
+              components.port == nil,
               components.user == nil, components.password == nil else {
             throw APIError.invalidURL
         }

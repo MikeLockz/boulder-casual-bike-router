@@ -12,6 +12,7 @@ const sandbox = {Date, ForbiddenError: Error, UnauthorizedError: Error,
     onRecordAuthWithOAuth2Request: fn => { hooks.oauth = fn; },
     onRecordAuthRequest: fn => { hooks.auth = fn; },
     onRecordUpdateRequest: fn => { hooks.update = fn; },
+    onRecordEnrich: fn => { hooks.enrich = fn; },
     onRecordAuthRefreshRequest: fn => { hooks.refresh = fn; }};
 vm.runInNewContext(readFileSync(new URL('../pb_hooks/household.pb.js', import.meta.url), 'utf8'), sandbox);
 
@@ -138,4 +139,23 @@ test('normal API updates cannot set identity metadata', () => {
     e.requestInfo = () => ({body: {household_subject: 'forged'}});
     assert.throws(() => hooks.update(e), /metadata/);
     assert.equal(e.proceeded, false);
+});
+
+test('user record enrich exposes household_linked boolean without subject', () => {
+    const capture = (subject = '') => {
+        const base = record(subject);
+        const raw = {};
+        return {record: {...base, custom: false, withCustomData(v) { this.custom = v; }, set(k, v) { raw[k] = v; base.set(k, v); }}, raw, next() { this.proceeded = true; }};
+    };
+    const unlinked = capture();
+    hooks.enrich(unlinked);
+    assert.equal(unlinked.record.custom, true);
+    assert.equal(unlinked.raw.household_linked, false);
+    assert.equal(unlinked.proceeded, true);
+
+    const linked = capture('directory-subject');
+    hooks.enrich(linked);
+    assert.equal(linked.record.custom, true);
+    assert.equal(linked.raw.household_linked, true);
+    assert.equal(linked.proceeded, true);
 });

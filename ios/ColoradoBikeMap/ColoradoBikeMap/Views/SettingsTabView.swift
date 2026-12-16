@@ -13,6 +13,9 @@ struct SettingsTabView: View {
     @State private var deleteCandidate: RouteTuningProfile?
     @State private var showEditorDeleteConfirm = false
     @State private var householdSSOAvailable = false
+    @State private var isLinkingHousehold = false
+    @State private var householdLinkSuccessMessage: String? = nil
+    @State private var householdLinkErrorMessage: String? = nil
 
     private enum SettingsScreen {
         case root
@@ -276,11 +279,69 @@ struct SettingsTabView: View {
                         }
                     } else {
                         if householdSSOAvailable {
-                            Button("Link LockDev to this profile") { presentAuth(.signIn) }
+                            if viewModel.isHouseholdLinked {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "checkmark.shield.fill")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundColor(.successTeal)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("LockDev Linked")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundColor(.successTeal)
+                                        Text(householdLinkSuccessMessage ?? "Your LockDev household sign-in is connected to this profile.")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.onSurfaceVariant)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(12)
+                                .background(Color.successTeal.opacity(0.1))
+                                .cornerRadius(8)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(Color.successTeal.opacity(0.3), lineWidth: 1)
+                                )
+                            } else {
+                                Button(action: linkHouseholdDirectly) {
+                                    HStack(spacing: 8) {
+                                        if isLinkingHousehold {
+                                            ProgressView()
+                                                .tint(.forestDeep)
+                                        }
+                                        Text(isLinkingHousehold ? "Linking LockDev..." : "Link LockDev to this profile")
+                                            .font(.system(size: 13, weight: .bold))
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 4)
+                                }
                                 .buttonStyle(.borderedProminent)
                                 .tint(.primaryMint)
+                                .disabled(isLinkingHousehold)
+                            }
                         }
+
+                        if let householdLinkErrorMessage {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.errorRose)
+                                Text(householdLinkErrorMessage)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.errorRose)
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                            }
+                            .padding(10)
+                            .background(Color.errorContainer.opacity(0.2))
+                            .cornerRadius(8)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(Color.errorRose.opacity(0.3), lineWidth: 1)
+                            )
+                        }
+
                         Button("Sign Out") {
+                            householdLinkSuccessMessage = nil
+                            householdLinkErrorMessage = nil
                             viewModel.signOut()
                         }
                         .font(.system(size: 13, weight: .bold))
@@ -557,6 +618,22 @@ struct SettingsTabView: View {
     private func presentAuth(_ mode: AuthView.AuthMode) {
         authInitialMode = mode
         isAuthSheetPresented = true
+    }
+
+    private func linkHouseholdDirectly() {
+        guard !isLinkingHousehold else { return }
+        isLinkingHousehold = true
+        householdLinkErrorMessage = nil
+        householdLinkSuccessMessage = nil
+        Task { @MainActor in
+            defer { isLinkingHousehold = false }
+            do {
+                try await viewModel.signInWithHousehold()
+                householdLinkSuccessMessage = "LockDev is now linked to this profile."
+            } catch {
+                householdLinkErrorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func openEditor(_ profile: RouteTuningProfile) {

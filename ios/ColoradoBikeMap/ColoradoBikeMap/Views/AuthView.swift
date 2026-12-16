@@ -84,12 +84,18 @@ struct AuthView: View {
                     
                     if householdSSOAvailable {
                         Button(viewModel.isUserLoggedIn ? "Link LockDev to this profile" : "Sign in with LockDev") {
+                            let wasLinking = viewModel.isUserLoggedIn
                             isLoading = true
                             errorMessage = nil
+                            successMessage = nil
                             Task { @MainActor in
                                 defer { isLoading = false }
                                 do {
                                     try await viewModel.signInWithHousehold()
+                                    if wasLinking {
+                                        successMessage = "LockDev linked to this profile!"
+                                        try? await Task.sleep(for: .milliseconds(900))
+                                    }
                                     dismiss()
                                 } catch {
                                     errorMessage = error.localizedDescription

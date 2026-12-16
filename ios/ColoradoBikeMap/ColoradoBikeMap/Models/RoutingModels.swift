@@ -895,6 +895,19 @@ struct AuthResponse: Codable {
 struct UserRecord: Codable {
     let id: String
     let email: String
+    let householdLinked: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case email
+        case householdLinked = "household_linked"
+    }
+
+    init(id: String, email: String, householdLinked: Bool? = nil) {
+        self.id = id
+        self.email = email
+        self.householdLinked = householdLinked
+    }
 }
 
 /// Detailed PocketBase response on validation failures or generic server errors.
