@@ -399,12 +399,35 @@ class MapTilesEndpointTests(unittest.TestCase):
         self.assertEqual(router.classify_bike_route_tier("lanes"), 3)
         self.assertEqual(router.classify_bike_route_tier("paths", "soft", is_atc=True), 3)
         self.assertEqual(router.classify_bike_route_tier("designated", daily_bikes=90.0), 3)
-        # Tier 4: Unnamed local paved paths, local soft trails, local designated streets
+        # Tier 4: Unnamed local paved paths, local soft trails, local designated streets, demoted spurs
         self.assertEqual(router.classify_bike_route_tier("paths", "paved"), 4)
         self.assertEqual(router.classify_bike_route_tier("paths", "soft"), 4)
         self.assertEqual(router.classify_bike_route_tier("designated"), 4)
+        self.assertEqual(
+            router.classify_bike_route_tier("paths", "paved", is_atc=True, osm_network="lcn", is_spur=True),
+            4,
+        )
         # Tier 5: Crosswalk connectors
         self.assertEqual(router.classify_bike_route_tier("connectors", "crosswalk"), 5)
+
+        # Topological spur pruner: prunes a 55m side-spur off a primary trail while keeping main stem & road crossing
+        main_west = {
+            "featured_route": "se_community_loop",
+            "category": "paths",
+            "line": [[-105.0700, 39.9200], [-105.0660, 39.9200]],  # ~340m west segment
+        }
+        main_east = {
+            "featured_route": "se_community_loop",
+            "category": "paths",
+            "line": [[-105.0657, 39.9200], [-105.0610, 39.9200]],  # ~400m east segment across 25m road gap
+        }
+        short_spur = {
+            "featured_route": "se_community_loop",
+            "category": "paths",
+            "line": [[-105.0680, 39.9200], [-105.0680, 39.9205]],  # ~55m perpendicular dead-end stub
+        }
+        spurs = router._identify_featured_route_spurs([main_west, main_east, short_spur])
+        self.assertEqual(spurs, {2})
 
         sample_fc = {
             "type": "FeatureCollection",
