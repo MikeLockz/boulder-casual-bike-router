@@ -111,6 +111,12 @@ onRecordUpdateRequest((e) => {
     e.next();
 }, "users");
 
+onRecordEnrich((e) => {
+    e.record.withCustomData(true);
+    e.record.set("household_linked", Boolean(e.record.getString("household_subject")));
+    e.next();
+}, "users");
+
 onRecordAuthRefreshRequest((e) => {
     const subject = e.record.getString("household_subject");
     const linked = e.app.findAllExternalAuthsByRecord(e.record).some(auth => auth.provider() === "oidc");

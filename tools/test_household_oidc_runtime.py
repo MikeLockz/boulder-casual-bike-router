@@ -110,6 +110,7 @@ print('OAuth realtime callback passed; record subscriptions denied by name and I
             status,new=oauth('new-household',create_data={'email':'forged@fixture.invalid','password':'chosen-fixture-password',
                 'passwordConfirm':'chosen-fixture-password','household_subject':'forged'})
             assert status==200 and new['record']['email']=='new@fixture.invalid',('New household provisioning',status)
+            assert new['record'].get('household_linked') is True and 'household_subject' not in new['record']
             assert new['record']['collectionName']=='users','Household admission granted administrative authentication'
             assert request('/api/collections/users/auth-refresh',{},new['token'])[0]==200
             assert request('/api/collections/users/auth-with-password',{'identity':'new@fixture.invalid',
@@ -117,6 +118,7 @@ print('OAuth realtime callback passed; record subscriptions denied by name and I
             assert oauth('existing')[0]==403,'Email fallback linked without consent'
             existing=password('existing@fixture.invalid')
             status,data=oauth('existing',existing);assert status==200 and data['record']['id']=='fixtureexisting',('controlled linking',status)
+            assert data['record'].get('household_linked') is True and 'household_subject' not in data['record']
             assert request('/api/collections/users/auth-refresh',{},data['token'])[0]==200,'Admission metadata missing before token use'
             status,data=oauth('existing',native=True);assert status==200 and data['record']['id']=='fixtureexisting','Native redirect/server exchange failed'
             another=password('another@fixture.invalid')

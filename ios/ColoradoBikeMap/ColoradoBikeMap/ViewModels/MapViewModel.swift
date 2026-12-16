@@ -75,6 +75,7 @@ class MapViewModel {
     var currentUserEmail: String? = AuthSessionStore.shared.email
     var currentUserId: String? = AuthSessionStore.shared.userId
     var pocketbaseToken: String? = AuthSessionStore.shared.token
+    var isHouseholdLinked: Bool = AuthSessionStore.shared.isHouseholdLinked(for: AuthSessionStore.shared.userId)
     var isSessionExpired: Bool = AuthSessionStore.shared.isSessionExpired
     var isRefreshingSession: Bool = false
     
@@ -1754,6 +1755,12 @@ class MapViewModel {
             pocketbaseToken = auth.token
             currentUserEmail = auth.record.email
             currentUserId = auth.record.id
+            if let serverLinked = auth.record.householdLinked {
+                AuthSessionStore.shared.setHouseholdLinked(serverLinked, for: auth.record.id)
+                isHouseholdLinked = serverLinked
+            } else {
+                isHouseholdLinked = AuthSessionStore.shared.isHouseholdLinked(for: auth.record.id)
+            }
             isSessionExpired = false
             scheduleSessionRefresh(for: auth.token)
             await retryPendingRouteDeletions()
@@ -1773,8 +1780,9 @@ class MapViewModel {
         sessionRefreshTask?.cancel()
         guard let expiration = jwtExpirationDate(token) else { return }
 
-        let refreshDate = expiration.addingTimeInterval(-30 * 60)
-        let delay = max(1, refreshDate.timeIntervalSinceNow)
+        let remaining = expiration.timeIntervalSinceNow
+        let refreshLead = min(30 * 60, max(60, remaining * 0.2))
+        let delay = remaining > 0 ? max(15, remaining - refreshLead) : 1
         let nanoseconds = UInt64(min(delay, Double(UInt64.max) / 1_000_000_000) * 1_000_000_000)
 
         sessionRefreshTask = Task { [weak self] in
@@ -1853,16 +1861,25 @@ class MapViewModel {
     @MainActor
     func signInWithHousehold() async throws {
         let linkingProfile = isUserLoggedIn ? currentUserId : nil
+        if linkingProfile != nil {
+            await refreshSessionIfNeeded()
+            guard isUserLoggedIn else {
+                throw APIError.unauthorized
+            }
+        }
         let auth = try await apiService.signInWithHousehold()
         if let linkingProfile, auth.record.id != linkingProfile {
             throw APIError.serverError("This LockDev identity belongs to another Colorado Bike Map profile.")
         }
-        await completeSignIn(auth)
+        await completeSignIn(auth, markHouseholdLinked: true)
     }
 
     @MainActor
-    private func completeSignIn(_ auth: AuthResponse) async {
+    private func completeSignIn(_ auth: AuthResponse, markHouseholdLinked: Bool = false) async {
         AuthSessionStore.shared.save(token: auth.token, userId: auth.record.id, email: auth.record.email)
+        let linked = markHouseholdLinked
+            || (auth.record.householdLinked ?? AuthSessionStore.shared.isHouseholdLinked(for: auth.record.id))
+        AuthSessionStore.shared.setHouseholdLinked(linked, for: auth.record.id)
         
         // Enable Cloud Sync by default on sign-in
         UserDefaults.standard.set(true, forKey: "cloud_sync_enabled")
@@ -1870,6 +1887,7 @@ class MapViewModel {
         self.pocketbaseToken = auth.token
         self.currentUserEmail = auth.record.email
         self.currentUserId = auth.record.id
+        self.isHouseholdLinked = linked
         self.isSessionExpired = false
         self.scheduleSessionRefresh(for: auth.token)
         await self.retryPendingRouteDeletions()
@@ -1912,6 +1930,7 @@ class MapViewModel {
         self.pocketbaseToken = nil
         self.currentUserEmail = nil
         self.currentUserId = nil
+        self.isHouseholdLinked = false
         self.isSessionExpired = false
         self.activeRouteTuningProfileId = nil
         self.homeLocation = nil

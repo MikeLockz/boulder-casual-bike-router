@@ -3566,8 +3566,20 @@ async function initHouseholdSSO() {
         } else {
             document.getElementById("household-link-instructions")?.classList.remove("hidden");
         }
+        let storedAuth = null;
+        try { storedAuth = JSON.parse(localStorage.getItem("pocketbase_auth") || "null"); } catch {}
+        const alreadyLinked = Boolean(storedAuth?.record?.household_linked);
         for (const button of buttons) {
-            button.classList.remove("hidden");
+            if (button.id === "household-link" && alreadyLinked) {
+                button.classList.add("hidden");
+                document.getElementById("household-link-hint")?.classList.add("hidden");
+                document.getElementById("household-linked-badge")?.classList.remove("hidden");
+            } else {
+                button.classList.remove("hidden");
+                if (button.id === "household-link") {
+                    document.getElementById("household-link-hint")?.classList.remove("hidden");
+                }
+            }
             button.addEventListener("click", async () => {
                 const linking = button.id === "household-link";
                 let previous = null;
@@ -3590,6 +3602,7 @@ async function initHouseholdSSO() {
                     if (linking && data.record?.id !== previous.record.id) {
                         throw new Error("This LockDev identity belongs to another Colorado Bike Map profile.");
                     }
+                    if (data.record) data.record.household_linked = true;
                     await completeLogin(data);
                 } catch (error) {
                     if (linking && previous) pb.authStore.save(previous.token, previous.record);
@@ -3649,6 +3662,13 @@ function updateAuthUI() {
         if (accountIcon) {
             accountIcon.className = "fa-solid fa-circle-check";
         }
+        const linkBtn = document.getElementById("household-link");
+        const linkHint = document.getElementById("household-link-hint");
+        const linkedBadge = document.getElementById("household-linked-badge");
+        const isLinked = Boolean(currentUser.household_linked);
+        if (linkedBadge) linkedBadge.classList.toggle("hidden", !isLinked);
+        if (linkBtn && isLinked) linkBtn.classList.add("hidden");
+        if (linkHint) linkHint.classList.toggle("hidden", isLinked || !linkBtn || linkBtn.classList.contains("hidden"));
         if (syncStatusLabel) syncStatusLabel.textContent = isSyncEnabled ? "Cloud Sync On" : "Cloud Sync Paused";
         
         // Setup Cloud Sync Toggle checkbox state

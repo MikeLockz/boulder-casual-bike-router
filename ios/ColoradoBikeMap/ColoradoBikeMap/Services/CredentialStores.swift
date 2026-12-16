@@ -61,6 +61,7 @@ final class AuthSessionStore {
     private let legacyTokenKey = "pocketbase_token"
     private let userIdKey = "logged_in_user_id"
     private let emailKey = "logged_in_user_email"
+    private let householdLinkedUserIdsKey = "household_linked_user_ids"
     private let lock = NSLock()
 
     private init() {}
@@ -77,6 +78,23 @@ final class AuthSessionStore {
 
     var email: String? {
         UserDefaults.standard.string(forKey: emailKey)
+    }
+
+    func isHouseholdLinked(for userId: String?) -> Bool {
+        guard let userId, !userId.isEmpty else { return false }
+        let stored = UserDefaults.standard.stringArray(forKey: householdLinkedUserIdsKey) ?? []
+        return stored.contains(userId)
+    }
+
+    func setHouseholdLinked(_ linked: Bool, for userId: String) {
+        guard !userId.isEmpty else { return }
+        var stored = Set(UserDefaults.standard.stringArray(forKey: householdLinkedUserIdsKey) ?? [])
+        if linked {
+            stored.insert(userId)
+        } else {
+            stored.remove(userId)
+        }
+        UserDefaults.standard.set(Array(stored), forKey: householdLinkedUserIdsKey)
     }
 
     var isAuthenticated: Bool {
