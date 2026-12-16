@@ -29,10 +29,12 @@ jobs:
       - name: Run graph, ownership and bounded-metrics tests
         env:
           PYTHONPATH: backend:.
-        run: python -m unittest backend.test_graph_cache backend.test_multi_region backend.test_guest_route_ownership backend.test_metrics backend.test_data_bundle backend.test_rust_engine -v
+        run: python -m unittest backend.test_graph_cache backend.test_multi_region backend.test_guest_route_ownership backend.test_metrics backend.test_data_bundle backend.test_rust_engine backend.test_map_tiles -v
       - name: Check web syntax and household identity boundaries
         run: |
           node --check frontend/app.js
+          node --check frontend/navigation.js
+          node --check frontend/sw.js
           node --test tools/test_household_oidc.mjs tools/test_household_web.mjs
   image-build-components:
     runs-on: ubuntu-24.04

@@ -53,6 +53,27 @@ def main():
                 except urllib.error.HTTPError as error:return error.code
             assert status('/pb/api/health')==200
             assert status('/pb/api/collections/users/auth-methods')==200
+            for theme in ('dark', 'daylight'):
+                with urllib.request.urlopen(f'http://{address}:8080/map-styles/{theme}.json', timeout=5) as resp:
+                    assert resp.status == 200
+                    style_doc = json.loads(resp.read().decode('utf-8'))
+                    assert style_doc.get('version') == 8
+                    assert 'bike-routes' in style_doc.get('sources', {})
+                    assert style_doc['sources']['bike-routes']['url'].startswith('https://bike.lockdev.com/tiles/')
+            with urllib.request.urlopen(f'http://{address}:8080/api/config', timeout=5) as resp:
+                assert resp.status == 200
+                cfg = json.loads(resp.read().decode('utf-8'))
+                br_version = cfg.get('tile_versions', {}).get('bike_routes')
+                assert br_version and br_version.startswith('br-'), f'Missing bike-routes tile version: {cfg.get("tile_versions")}'
+            with urllib.request.urlopen(f'http://{address}:8080/tiles/{br_version}/bike-routes/tilejson.json', timeout=5) as resp:
+                assert resp.status == 200
+                assert 'immutable' in (resp.headers.get('Cache-Control') or '')
+            with urllib.request.urlopen(f'http://{address}:8080/tiles/{br_version}/bike-routes/12/850/1551.pbf', timeout=5) as resp:
+                assert resp.status == 200
+                assert resp.headers.get('Content-Type') == 'application/vnd.mapbox-vector-tile'
+                assert resp.headers.get('Content-Encoding') == 'gzip'
+                assert 'immutable' in (resp.headers.get('Cache-Control') or '')
+            assert status(f'/tiles/{br_version}/bike-routes/12/0/0.pbf') == 204
             query="import sqlite3,json; db=sqlite3.connect('file:/srv/lockdev-apps/data/colorado-bike-map/pocketbase/data.db?mode=ro',uri=True); print(json.dumps([r[0] for r in db.execute(\"select id from _collections where name in ('navigation_routes','navigation_ticks','place_search_events','route_analytics_events','_superusers')\")]))"
             ids=json.loads(subprocess.check_output(['sudo','python3','-c',query]))
             for name in ['navigation_routes','navigation_ticks','place_search_events','route_analytics_events','_superusers',*ids]:
