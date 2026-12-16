@@ -41,10 +41,13 @@ Use this file as the first stop in fresh chats. It captures durable context from
 
 ## Deployment Notes
 
-- Production host: `lockdev-apps` (VM 110, LAN `192.168.1.46`, Tailscale `100.97.153.78`).
-- Domain: `bike.lockdev.com`; routed through `config/traefik/rules/colorado-bike-map.yml` and `lockdev-infra` / `lockdev-home`.
-- CI/CD workflows: `.github/workflows/checks.yml`, `.github/workflows/release.yml`, `.github/workflows/deploy-apps.yml`, `.github/workflows/service-access-policy.yml`.
+- Production has **two targets** behind `https://bike.lockdev.com`:
+  - **Cloudflare Edge (`colorado-bike-map-edge` Worker + R2 `colorado-bike-map-tiles`)**: serves static web assets (`frontend/`), canonical MapLibre styles (`/map-styles/{dark,daylight}.json`), immutable PMTiles vector tiles (`/tiles/<version>/bike-routes/*`), and `/edge-health`.
+  - **Apps host (`lockdev-apps`, VM 110, LAN `192.168.1.46`, Tailscale `100.97.153.78`)**: serves `/api/*`, `/pb/*`, `/a/*` (via Cloudflare Worker bypass routes -> Tunnel -> Traefik -> VM 110), plus acts as origin fallback.
+- CI/CD workflows: `.github/workflows/checks.yml`, `.github/workflows/release.yml`, `.github/workflows/deploy-apps.yml`, `.github/workflows/deploy-cloudflare-edge.yml`, `.github/workflows/service-access-policy.yml`.
+- **Merging to `main` does NOT auto-deploy** either Cloudflare Edge or `lockdev-apps`. After merging, always run `python3 tools/ship.py deploy` (and check drift anytime with `python3 tools/ship.py status`).
 - Production releases publish digest-pinned images to `ghcr.io/mikelockz/colorado-bike-map-{backend,frontend,pocketbase}` and deploy via `deploy-colorado-bike-map@100.97.153.78` (`tag:colorado-bike-map-deploy`, environment `colorado-bike-map-production`).
+- `deploy-cloudflare-edge.yml` requires `CLOUDFLARE_API_TOKEN` in the `colorado-bike-map-production` GitHub environment; locally, `cloudflare/deploy.py --apply` (invoked by `tools/ship.py deploy`) automatically falls back to Wrangler OAuth (`npx --yes wrangler@4 r2 object put --remote` + `wrangler@4 deploy`) so no API token is required on a developer Mac.
 
 ## Local Run Commands
 
@@ -67,19 +70,26 @@ Use this file as the first stop in fresh chats. It captures durable context from
 - List available simulators: `xcrun simctl list devices available`.
 - Always use the `iPhone 17 Pro` simulator for iOS simulator builds and tests unless the user explicitly asks for a different simulator. Verify availability with `simctl` if needed.
 - Current known available simulator names include `iPhone 16`, `iPhone 16 Pro`, `iPhone 16 Pro Max`, and a booted `iPhone 17 Pro`. If a note says `iphone60`, treat it as likely shorthand/typo for the `iPhone 16` simulator and verify with `simctl`.
-- Build for iPhone 17 Pro simulator:
+- Quick one-command build, install, and launch on `iPhone 17 Pro` Simulator:
   ```bash
-  xcodebuild -project ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj -scheme ColoradoBikeMap -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
+  python3 tools/ship.py ios-sim
   ```
-- Run tests on simulator:
+- Build for iPhone 17 Pro simulator (pass `SDK_STAT_CACHE_ENABLE=NO` to avoid `clang-stat-cache` hangs on the WatchSimulator SDK in non-interactive shells):
   ```bash
-  xcodebuild test -project ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj -scheme ColoradoBikeMap -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+  xcodebuild -project ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj -scheme ColoradoBikeMap -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17 Pro' SDK_STAT_CACHE_ENABLE=NO build
+  ```
+- Run unit tests on simulator (`-parallel-testing-enabled NO` runs directly on the booted simulator without cloning):
+  ```bash
+  xcodebuild test -project ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj -scheme ColoradoBikeMap -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:ColoradoBikeMapTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO SDK_STAT_CACHE_ENABLE=NO
   ```
 - If the named simulator is unavailable, use a listed device UUID:
   ```bash
-  xcodebuild -project ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj -scheme ColoradoBikeMap -destination 'platform=iOS Simulator,id=<SIMULATOR-UUID>' build
+  xcodebuild -project ios/ColoradoBikeMap/ColoradoBikeMap.xcodeproj -scheme ColoradoBikeMap -configuration Debug -destination 'platform=iOS Simulator,id=<SIMULATOR-UUID>' SDK_STAT_CACHE_ENABLE=NO build
   ```
-- For a physical iPhone, use Xcode's device picker, signing team settings, and the `ColoradoBikeMap` scheme. Check that `https://bike.lockdev.com/api/config` is reachable from the phone before debugging app code.
+- For a physical iPhone, use Xcode's device picker (`⌘R`), signing team settings, and the `ColoradoBikeMap` scheme. Check that `https://bike.lockdev.com/api/config` and `https://bike.lockdev.com/edge-health` are reachable from the phone before debugging app code.
+- **When a physical iPhone rebuild IS vs IS NOT needed**:
+  - **Style/tile/backend-only deploys** (new PMTiles, `backend/map_styles/*.json`, Cloudflare Edge, routing weights): **no Xcode rebuild needed**. On launch, foreground, and theme switch, iOS probes `HEAD /map-styles/{dark,daylight}.json`, invalidates MapLibre's ambient cache (`invalidateAmbientCache`), reloads with `?v=<etag>`, and flags downloaded offline packs in **Settings → Offline Maps** when an update is available (with a manual **Refresh Map Styles & Cache** button).
+  - **Swift / `ios/` changes** (e.g., new `MapLibreMapView.bikeRouteLayerIDs` or UI updates): rebuild and install once via Xcode (`⌘R`). `python3 tools/ship.py status` compares DerivedData build timestamps against the latest `ios/` commit to flag stale builds.
 
 ## Routing Engine Notes
 
@@ -207,11 +217,20 @@ During backend startup or rebuilds, the server takes time to initialize and cons
 
 ## MapLibre & Vector-Tile Pipeline
 - **Basemap**: OpenFreeMap OpenMapTiles vector schema (`BASEMAP_TILEJSON_URL`, default `https://tiles.openfreemap.org/planet`) with OpenFreeMap hosted Noto Sans glyphs & sprites. Swapping to a self-hosted Planetiler `basemap.pmtiles` requires only setting `BASEMAP_TILEJSON_URL`.
-- **Canonical Styles**: `GET /map-styles/{dark,daylight}.json` served from `backend/map_styles/{dark,daylight}.json` by `backend/map_tiles.py`, dynamically resolving absolute URLs from `X-Forwarded-Proto` + `Host` (required by iOS MapLibre Native). Official bike-route vector layers (`bike-routes-designated`, `bike-routes-lanes`, `bike-routes-protected`, `bike-routes-paths`) are spliced above roads/parks and below street/place labels.
-- **Official Bike-Routes Vector Tiles**: `backend/bike-routes.pmtiles` (`z8`–`z14`, source layer `bike_routes` with `route_category`, `FACILITYTYPE`, `name`) is compiled via `tippecanoe` by `backend/build_tiles.py` (auto-invoked by `backend/sync_gis_data.py`), served by stdlib-only `backend/pmtiles_reader.py` at `/tiles/<version>/bike-routes/{tilejson.json, {z}/{x}/{y}.pbf}` with immutable `Cache-Control`, and packed into the SHA256-verified `backend/data_bundle.json` release bundle.
-- **Web & iOS Offline / Battery**: Web uses `frontend/sw.js` (cache-first for `/tiles/`, stale-while-revalidate for `/map-styles/`, opportunistic basemap caching). iOS configures `MLNNetworkConfiguration` (`httpMaximumConnectionsPerHost = 4`, custom `User-Agent`), offers a one-tap `"Front Range Bike Map"` offline pack (`z8`–`z14`, ≤ 3,000 tiles, ≤ 50 MB) in Settings via `OfflineMapManager.swift`, and uses flat 2D (`pitch = 0`), 30 FPS cap, and throttled camera updates (`>= 1s` / `> 3°` / `> 5m`) during active navigation.
-- **Cloudflare Free-Tier Edge Offload**: `cloudflare/` packages the `colorado-bike-map-edge` Worker (`src/index.js`, zero-dependency PMTiles v3 R2 reader `src/pmtiles.js`, Workers Static Assets for `frontend/`), synced with `backend/map_styles/*.json` and `backend/data_bundle.json` via `python3 cloudflare/build_styles.py --check` and deployed via `python3 cloudflare/deploy.py --apply` (supports both `CLOUDFLARE_API_TOKEN` in CI and local Wrangler OAuth) or `.github/workflows/deploy-cloudflare-edge.yml`. OpenTofu IaC for R2 bucket `colorado-bike-map-tiles`, `bike.lockdev.com/*` Worker route, and `/api/*`, `/pb/*`, `/a/*`, `/internal/*` bypass routes lives in `lockdev-infra/cloudflare/bike-edge.tf`.
-- **Repeatable Ship & Drift Check CLI (`tools/ship.py`)**:
-  - `python3 tools/ship.py status` checks drift across git `main`, `backend/data_bundle.json`, `cloudflare/wrangler.toml`, GitHub data/app releases, live Cloudflare Edge (`/edge-health`), live `lockdev-apps` (`/api/config`), local Docker (`:8081`), and iOS DerivedData build freshness.
-  - `python3 tools/ship.py deploy [--local] [--sim]` ships pushed `main` to both Cloudflare Edge (R2 PMTiles + Worker) and `lockdev-apps` (`release.yml` + `deploy-apps.yml`) and verifies live endpoints end-to-end.
-  - iOS automatically probes `/map-styles/{dark,daylight}.json` (`HEAD`) on launch, foreground, and theme switch, busts MapLibre's ambient cache (`?v=<etag>` + `invalidateAmbientCache`) whenever styles or PMTiles change, and flags offline packs in Settings when an update is available.
+- **Canonical Styles**: `GET /map-styles/{dark,daylight}.json` served from `backend/map_styles/{dark,daylight}.json` by `backend/map_tiles.py` (and Cloudflare Edge `cloudflare/src/index.js`), dynamically resolving absolute URLs from `X-Forwarded-Proto` + `Host` (required by iOS MapLibre Native) and returning `ETag` + `X-Bike-Tile-Version`. All 12 official bike-route vector layers (`bike-routes-designated`, `bike-routes-lanes-casing`, `bike-routes-lanes`, `bike-routes-protected`, `bike-routes-connectors`, `bike-routes-soft-trails`, `bike-routes-sidepaths`, `bike-routes-paths`, `bike-routes-featured-halo`, `bike-routes-featured`, `bike-routes-featured-labels`, `bike-routes-labels`) are mirrored in `MapLibreMapView.bikeRouteLayerIDs` on iOS; bike line layers sit above roads and below street labels, while bike symbol labels sit above road names and below place labels.
+- **Official Bike-Routes Vector Tiles**: `backend/bike-routes.pmtiles` (`z8`–`z15`, source layer `bike_routes` with `route_category`, `path_subtype`, `bike_tier`, `featured_route`, `is_atc`, `is_spur`, `label_name`, `FACILITYTYPE`, `name`, etc.) is compiled via `tippecanoe` by `backend/build_tiles.py` (auto-invoked by `backend/sync_gis_data.py`), served by stdlib-only `backend/pmtiles_reader.py` at `/tiles/<version>/bike-routes/{tilejson.json, {z}/{x}/{y}.pbf}` with immutable `Cache-Control`, and packed into the SHA256-verified `backend/data_bundle.json` GitHub release bundle.
+- **Web & iOS Offline / Battery**: Web uses `frontend/sw.js` (cache-first for `/tiles/`, stale-while-revalidate for `/map-styles/`, opportunistic basemap caching). iOS configures `MLNNetworkConfiguration` (`httpMaximumConnectionsPerHost = 4`, custom `User-Agent`), offers a one-tap `"Front Range Bike Map"` offline pack (`z8`–`z14` to stay within OpenFreeMap's ≤ 3,000 tiles / ≤ 50 MB policy — live viewing still renders up to `z15+`) in Settings via `OfflineMapManager.swift`, and uses flat 2D (`pitch = 0`), 30 FPS cap, and throttled camera updates (`>= 1s` / `> 3°` / `> 5m`) during active navigation.
+- **Cloudflare Free-Tier Edge Offload**: `cloudflare/` packages the `colorado-bike-map-edge` Worker (`src/index.js`, zero-dependency PMTiles v3 R2 reader `src/pmtiles.js`, Workers Static Assets for `frontend/`), synced with `backend/map_styles/*.json` and `backend/data_bundle.json` via `python3 cloudflare/build_styles.py --check` (regenerate with `--write`) and deployed via `python3 cloudflare/deploy.py --apply` (supports both `CLOUDFLARE_API_TOKEN` in CI and local Wrangler OAuth) or `.github/workflows/deploy-cloudflare-edge.yml`. OpenTofu IaC for R2 bucket `colorado-bike-map-tiles`, `bike.lockdev.com/*` Worker route, and `/api/*`, `/pb/*`, `/a/*`, `/internal/*` bypass routes lives in `lockdev-infra/cloudflare/bike-edge.tf`. **Important:** `cloudflare/src/index.js` must serve **uncompressed** MVT bytes (`getTileUncompressed`) without a manual `Content-Encoding: gzip` header so Cloudflare Edge handles wire compression cleanly (passing pre-gzipped bytes into `new Response` without `encodeBody: "manual"` causes Cloudflare to strip `Content-Encoding` while leaving gzip bytes in the body, breaking MapLibre decoding).
+- **Repeatable Release, Ship & Drift Check Runbook (`tools/ship.py`)**:
+  - **Check drift anytime**: `python3 tools/ship.py status` (use `--strict` for non-zero exit on production drift) inspects git `main`, local `bike-routes.pmtiles` vs `backend/data_bundle.json` & `cloudflare/wrangler.toml`, GitHub data/app releases, live Cloudflare Edge (`/edge-health`), live `lockdev-apps` (`/api/config`), local Docker (`:8081`), and iOS Simulator/device DerivedData freshness vs latest `ios/` commit.
+  - **When tiles or map styles change**:
+    1. Rebuild tiles (`backend/build_tiles.py`) and publish the data bundle (`python3 tools/data_bundle.py publish --version <YYYY-MM-DD-vN> --manifest backend/data_bundle.json`).
+    2. Sync Cloudflare styles & version (`python3 cloudflare/build_styles.py --write && python3 cloudflare/build_styles.py --check`).
+    3. Commit, open PR, wait for CI, and merge to `main`.
+  - **Ship pushed `main` to production (both targets + live verification)**:
+    ```bash
+    python3 tools/ship.py deploy              # Cloudflare Edge (R2 + Worker) + lockdev-apps (release.yml + deploy-apps.yml) + live checks
+    python3 tools/ship.py deploy --local --sim # Also rebuild local Docker (:8081) and build/install/launch iPhone 17 Pro Simulator
+    ```
+    `tools/ship.py deploy` deploys Cloudflare Edge from a clean detached `git worktree` of `origin/main` (fetching the SHA-256 verified data bundle if local disk differs), so uncommitted files in your working tree never leak into production.
+  - **iOS auto-refresh**: iOS automatically probes `/map-styles/{dark,daylight}.json` (`HEAD`) on launch, foreground, and theme switch, busts MapLibre's ambient cache (`?v=<etag>` + `invalidateAmbientCache`) whenever styles or PMTiles change, flags offline packs in Settings when an update is available, and provides a manual **Refresh Map Styles & Cache** button. Only rebuild in Xcode (`⌘R`) when `ios/` Swift code changes.

@@ -266,3 +266,28 @@ flowchart LR
   `lockdev-infra/cloudflare/`) only when changing edge cache rules or Worker routes.
   Removing the `bike.lockdev.com/*` Worker route immediately falls back to the VM 110 origin
   with zero downtime.
+
+### Repeatable Release & Ship Checklist
+
+Merging to `main` does **not** auto-deploy Cloudflare Edge or `lockdev-apps`. Use this repeatable
+sequence for every release:
+
+1. **If GIS data, PMTiles, or map styles changed** (before opening/merging the PR):
+   - Rebuild `backend/bike-routes.pmtiles` (`backend/build_tiles.py`) and publish the SHA-256 verified
+     bundle (`python3 tools/data_bundle.py publish --version <YYYY-MM-DD-vN> --manifest backend/data_bundle.json`).
+   - Sync Cloudflare Worker styles and tile version (`python3 cloudflare/build_styles.py --write && python3 cloudflare/build_styles.py --check`).
+2. **Merge to `main`** and confirm CI (`Application checks` + `Service access policy`) is green.
+3. **Ship both production targets + verify live**:
+   ```bash
+   python3 tools/ship.py deploy               # Cloudflare Edge (clean origin/main worktree) + lockdev-apps + live checks
+   python3 tools/ship.py deploy --local --sim # Also rebuild local Docker (:8081) and launch iPhone 17 Pro Simulator
+   ```
+4. **Verify zero drift**: `python3 tools/ship.py status` confirms `cloudflare edge` (`/edge-health`),
+   `prod apps host` (`/api/config`), and GitHub releases all match `backend/data_bundle.json`.
+5. **iOS clients**:
+   - **Styles/tiles/backend-only deploys**: no iPhone rebuild required — iOS probes
+     `HEAD /map-styles/{dark,daylight}.json` on launch, foreground, and theme switch, invalidates
+     MapLibre's ambient cache (`?v=<etag>` + `invalidateAmbientCache`), flags downloaded offline
+     packs in **Settings → Offline Maps**, and exposes a manual **Refresh Map Styles & Cache** button.
+   - **Swift / `ios/` code changes**: rebuild once from Xcode (`⌘R`) onto the physical iPhone
+     (`tools/ship.py status` flags when DerivedData is older than the latest `ios/` commit).

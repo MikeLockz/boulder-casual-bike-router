@@ -429,10 +429,25 @@ def verify_live_production(expected_ver: str, *, check_apps: bool = True, check_
             if st != 200 or expected_ver not in src_url:
                 sys.exit(f"Edge style verification failed for {theme}: status={st} source={src_url}")
             print(f"  [OK] /map-styles/{theme}.json -> {expected_ver} (etag={hdrs.get('etag')})")
-        tj_status, tj_hdrs, _ = http_get_json(f"{PROD_ORIGIN}/tiles/{expected_ver}/bike-routes/tilejson.json")
-        if tj_status != 200:
+        tj_status, tj_hdrs, tj_data = http_get_json(f"{PROD_ORIGIN}/tiles/{expected_ver}/bike-routes/tilejson.json?fmt=mvt")
+        if tj_status != 200 or not isinstance(tj_data, dict):
             sys.exit(f"Edge TileJSON verification failed: HTTP {tj_status}")
         print(f"  [OK] /tiles/{expected_ver}/bike-routes/tilejson.json (edge={tj_hdrs.get('x-bike-edge')})")
+
+        # Verify a real Boulder PBF tile is valid MVT (never raw gzip without Content-Encoding)
+        tile_tpl = (tj_data.get("tiles") or [f"{PROD_ORIGIN}/tiles/{expected_ver}/bike-routes/{{z}}/{{x}}/{{y}}.pbf"])[0]
+        sample_tile_url = tile_tpl.replace("{z}", "12").replace("{x}", "850").replace("{y}", "1551")
+        req = urllib.request.Request(sample_tile_url, headers={"User-Agent": "ColoradoBikeMap-ShipCLI/1.0"})
+        with urllib.request.urlopen(req, timeout=10.0) as r:
+            tile_bytes = r.read()
+            ce = (r.headers.get("Content-Encoding") or "").lower()
+            if r.status != 200 or len(tile_bytes) == 0:
+                sys.exit(f"Edge sample tile failed: HTTP {r.status} len={len(tile_bytes)}")
+            if not ce and tile_bytes[:2] == b"\x1f\x8b":
+                sys.exit(
+                    f"Edge sample tile {sample_tile_url} returned raw gzip bytes without Content-Encoding header!"
+                )
+            print(f"  [OK] sample MVT tile {sample_tile_url} ({len(tile_bytes)} bytes, encoding={ce or 'raw-mvt'})")
 
     if check_apps:
         cfg_status, _, cfg = http_get_json(f"{PROD_ORIGIN}/api/config")
