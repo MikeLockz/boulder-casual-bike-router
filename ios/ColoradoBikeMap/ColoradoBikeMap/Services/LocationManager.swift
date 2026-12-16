@@ -10,12 +10,19 @@ protocol LocationProviderDelegate: AnyObject {
     func locationProvider(_ provider: LocationProvider, didFailWithError error: Error)
 }
 
+enum LocationTrackingMode: Equatable {
+    case browsing
+    case navigation
+}
+
 /// Abstract location source interface allowing real GPS or route simulation.
 protocol LocationProvider: AnyObject {
     var delegate: LocationProviderDelegate? { get set }
     var authorizationStatus: CLAuthorizationStatus { get }
     func requestAuthorization()
     func setBackgroundUpdatesEnabled(_ enabled: Bool)
+    func setTrackingMode(_ mode: LocationTrackingMode)
+    func setAppForeground(_ isForeground: Bool)
     func startUpdating()
     func stopUpdating()
 }
@@ -26,6 +33,18 @@ class CoreLocationProvider: NSObject, LocationProvider, CLLocationManagerDelegat
     weak var delegate: LocationProviderDelegate?
     private let locationManager = CLLocationManager()
     private let canUseBackgroundLocation: Bool
+    private var trackingMode: LocationTrackingMode = .browsing
+    private var isForeground: Bool = true
+    private var isUpdatingLocation: Bool = false
+    private(set) var isHeadingActive: Bool = false
+
+    var configuredDesiredAccuracy: CLLocationAccuracy {
+        locationManager.desiredAccuracy
+    }
+
+    var configuredDistanceFilter: CLLocationDistance {
+        locationManager.distanceFilter
+    }
 
     override init() {
         let env = ProcessInfo.processInfo.environment
@@ -35,9 +54,8 @@ class CoreLocationProvider: NSObject, LocationProvider, CLLocationManagerDelegat
 
         super.init()
         locationManager.delegate = self
-        locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        locationManager.distanceFilter = 2.0 // Update every 2 meters
-        locationManager.headingFilter = 2.0 // Ignore tiny heading jitter
+        locationManager.headingFilter = 5.0
+        applyTrackingConfiguration()
     }
 
     var authorizationStatus: CLAuthorizationStatus {
@@ -54,15 +72,66 @@ class CoreLocationProvider: NSObject, LocationProvider, CLLocationManagerDelegat
         locationManager.showsBackgroundLocationIndicator = shouldEnable
     }
 
+    func setTrackingMode(_ mode: LocationTrackingMode) {
+        guard trackingMode != mode else { return }
+        trackingMode = mode
+        applyTrackingConfiguration()
+    }
+
+    func setAppForeground(_ isForeground: Bool) {
+        guard self.isForeground != isForeground else { return }
+        self.isForeground = isForeground
+        updateHeadingState()
+    }
+
     func startUpdating() {
+        isUpdatingLocation = true
+        applyTrackingConfiguration()
         locationManager.startUpdatingLocation()
-        if CLLocationManager.headingAvailable() {
-            locationManager.startUpdatingHeading()
-        }
+        updateHeadingState()
     }
 
     func stopUpdating() {
+        isUpdatingLocation = false
         locationManager.stopUpdatingLocation()
+        stopHeadingIfNeeded()
+    }
+
+    private func applyTrackingConfiguration() {
+        switch trackingMode {
+        case .browsing:
+            // Low-power settings while browsing/planning a route
+            locationManager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+            locationManager.distanceFilter = 25.0
+            locationManager.activityType = .other
+            locationManager.pausesLocationUpdatesAutomatically = true
+        case .navigation:
+            // Responsive cycling accuracy without continuous car-grade multi-sensor fusion burn
+            locationManager.desiredAccuracy = kCLLocationAccuracyBest
+            locationManager.distanceFilter = 5.0
+            locationManager.headingFilter = 5.0
+            locationManager.activityType = .fitness
+            locationManager.pausesLocationUpdatesAutomatically = false
+        }
+        updateHeadingState()
+    }
+
+    private func updateHeadingState() {
+        let shouldRunHeading = isUpdatingLocation && trackingMode == .navigation && isForeground
+        if shouldRunHeading {
+            guard !isHeadingActive else { return }
+            isHeadingActive = true
+            if CLLocationManager.headingAvailable() {
+                locationManager.startUpdatingHeading()
+            }
+        } else {
+            stopHeadingIfNeeded()
+        }
+    }
+
+    private func stopHeadingIfNeeded() {
+        guard isHeadingActive else { return }
+        isHeadingActive = false
         locationManager.stopUpdatingHeading()
     }
 
@@ -157,6 +226,10 @@ class SimulatedLocationProvider: LocationProvider {
     }
 
     func setBackgroundUpdatesEnabled(_ enabled: Bool) {}
+
+    func setTrackingMode(_ mode: LocationTrackingMode) {}
+
+    func setAppForeground(_ isForeground: Bool) {}
 
     func startUpdating() {
         guard !coordinates.isEmpty else { return }
@@ -293,23 +366,45 @@ class LocationManager: LocationProviderDelegate {
     private let realProvider = CoreLocationProvider()
     private let simulatedProvider = SimulatedLocationProvider()
     private var backgroundUpdatesEnabled = false
+    private(set) var trackingMode: LocationTrackingMode = .browsing
+    private(set) var isAppForeground: Bool = true
+    private(set) var isUpdating: Bool = false
+    private var shouldResumeBrowsingOnForeground: Bool = false
 
-    init() {
-        setupProvider()
+    var realProviderDesiredAccuracy: CLLocationAccuracy {
+        realProvider.configuredDesiredAccuracy
     }
 
-    private func setupProvider() {
-        activeProvider?.stopUpdating()
-        
-        if isSimulating {
-            activeProvider = simulatedProvider
-        } else {
-            activeProvider = realProvider
+    var realProviderDistanceFilter: CLLocationDistance {
+        realProvider.configuredDistanceFilter
+    }
+
+    var isRealCompassHeadingActive: Bool {
+        realProvider.isHeadingActive
+    }
+
+    init() {
+        setupProvider(force: true)
+    }
+
+    private func setupProvider(force: Bool = false) {
+        let targetProvider: LocationProvider = isSimulating ? simulatedProvider : realProvider
+        if !force, activeProvider === targetProvider {
+            return
         }
-        
+
+        let wasUpdating = isUpdating
+        activeProvider?.stopUpdating()
+        activeProvider = targetProvider
         activeProvider?.delegate = self
         activeProvider?.setBackgroundUpdatesEnabled(backgroundUpdatesEnabled)
+        activeProvider?.setTrackingMode(trackingMode)
+        activeProvider?.setAppForeground(isAppForeground)
         self.authorizationStatus = activeProvider?.authorizationStatus ?? .notDetermined
+
+        if wasUpdating && (isAppForeground || trackingMode == .navigation) {
+            activeProvider?.startUpdating()
+        }
     }
 
     func requestAuthorization() {
@@ -322,12 +417,46 @@ class LocationManager: LocationProviderDelegate {
         simulatedProvider.setBackgroundUpdatesEnabled(enabled)
     }
 
+    func setTrackingMode(_ mode: LocationTrackingMode) {
+        trackingMode = mode
+        realProvider.setTrackingMode(mode)
+        simulatedProvider.setTrackingMode(mode)
+    }
+
+    func setAppForeground(_ isForeground: Bool) {
+        guard isAppForeground != isForeground else { return }
+        isAppForeground = isForeground
+        realProvider.setAppForeground(isForeground)
+        simulatedProvider.setAppForeground(isForeground)
+
+        if !isForeground {
+            // Pause passive browsing GPS while backgrounded; active navigation keeps running.
+            if trackingMode == .browsing && isUpdating {
+                shouldResumeBrowsingOnForeground = true
+                activeProvider?.stopUpdating()
+            }
+        } else if shouldResumeBrowsingOnForeground {
+            shouldResumeBrowsingOnForeground = false
+            if isUpdating {
+                activeProvider?.startUpdating()
+            }
+        }
+    }
+
     func startUpdating() {
         setupProvider()
-        activeProvider?.startUpdating()
+        isUpdating = true
+        shouldResumeBrowsingOnForeground = false
+        if isAppForeground || trackingMode == .navigation {
+            activeProvider?.startUpdating()
+        } else {
+            shouldResumeBrowsingOnForeground = true
+        }
     }
 
     func stopUpdating() {
+        isUpdating = false
+        shouldResumeBrowsingOnForeground = false
         activeProvider?.stopUpdating()
     }
 

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex, nofollow" />
 <title>Colorado Bike Map — Golden Routes Visual Review</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+<link rel="stylesheet" href="vendor/maplibre-gl.css" />
 <style>
   :root {
     color-scheme: dark;
@@ -360,9 +360,17 @@
     width: 100%;
     height: min(640px, 75vh);
   }
-  .leaflet-control-attribution {
+  .maplibregl-ctrl-attrib {
     font-size: 9px !important;
     opacity: 0.7;
+  }
+  .maplibregl-popup-content {
+    background: #131926 !important;
+    color: #eef2f7 !important;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 8px !important;
+    padding: 6px 8px !important;
+    font-size: 11px;
   }
   @media (max-width: 520px) {
     .grid { grid-template-columns: 1fr; }
@@ -386,7 +394,7 @@
         <button class="btn" data-filter="layer" id="filter-layer">Bike Layer (0)</button>
         <button class="btn" id="btn-overview">Overview Map</button>
         <button class="btn" id="btn-weights">Test Weights</button>
-        <button class="btn" id="btn-basemap">Light Map</button>
+        <button class="btn" id="btn-basemap">Daylight Map</button>
         <button class="btn btn-primary" id="btn-rerun">Re-run</button>
       </div>
     </div>
@@ -425,10 +433,8 @@
   </div>
 </div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="vendor/maplibre-gl.js"></script>
 <script>
-const CARTO_DARK_TILES = "https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png";
-const CARTO_LIGHT_TILES = "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
 const LEGEND_ITEMS = [
   ["separated_path", "Separated Path"],
   ["residential", "Residential"],
@@ -446,22 +452,31 @@ const LAYER_LEGEND_ITEMS = [
   ["lanes", "Layer: Bike Lanes"],
   ["designated", "Layer: Designated"],
 ];
+const OFFICIAL_BIKE_ROUTE_LAYERS = [
+  "bike-routes-designated",
+  "bike-routes-lanes",
+  "bike-routes-protected",
+  "bike-routes-paths",
+];
+const MAX_ACTIVE_CARD_MAPS = 8;
 
 let latestData = null;
 let activeFilter = "all";
-let tileStyle = "dark";
-let mapInstances = [];
+let mapTheme = "dark";
+let cardEntries = [];
+let activeCardMapOrder = [];
+let cardObserver = null;
 let overviewMap = null;
-let overviewTileLayer = null;
-let overviewContentLayer = null;
+let overviewHoverPopup = null;
 let modalMap = null;
-let modalTileLayer = null;
-let modalContentLayer = null;
+let modalMarkers = [];
+let modalHoverPopup = null;
+let modalRenderSpec = null;
 let weightsInitialized = false;
 let currentWeightOverrides = null;
 
-function tileUrl() {
-  return tileStyle === "dark" ? CARTO_DARK_TILES : CARTO_LIGHT_TILES;
+function styleUrl() {
+  return `/map-styles/${mapTheme === "daylight" ? "daylight" : "dark"}.json`;
 }
 
 function escapeHtml(str) {
@@ -472,13 +487,31 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
-function makePin(cls, text) {
-  return L.divIcon({
-    className: "",
-    html: `<div class="pin ${cls}">${text}</div>`,
-    iconSize: [18, 18],
-    iconAnchor: [9, 9],
-  });
+function toLngLat(pt) {
+  return [Number(pt[1]), Number(pt[0])];
+}
+
+function toGeoLine(coords) {
+  return (coords || []).filter(p => Array.isArray(p) && p.length >= 2).map(toLngLat);
+}
+
+function boundsFromLatLngs(pts) {
+  const b = new maplibregl.LngLatBounds();
+  let count = 0;
+  for (const p of pts || []) {
+    if (Array.isArray(p) && p.length >= 2) {
+      b.extend(toLngLat(p));
+      count += 1;
+    }
+  }
+  return count > 0 ? b : null;
+}
+
+function makePinElement(cls, text) {
+  const el = document.createElement("div");
+  el.className = `pin ${cls}`;
+  el.textContent = text;
+  return el;
 }
 
 function renderLegend(colors, layerColors) {
@@ -496,19 +529,144 @@ function renderLegend(colors, layerColors) {
     `<span class="legend-chip"><span class="pin pin-e" style="width:13px;height:13px;font-size:8px">E</span>End</span>`;
 }
 
-function renderLayerInspectionIntoLayer(inspection, layerGroup, canvasRenderer, layerColors) {
-  if (inspection.bbox && inspection.bbox.length === 4) {
-    const [south, west, north, east] = inspection.bbox;
-    L.rectangle([[south, west], [north, east]], {
-      color: "#94a3b8",
-      weight: 1,
-      opacity: 0.45,
-      dashArray: "4 4",
-      fill: false,
-      interactive: false,
-      renderer: canvasRenderer,
-    }).addTo(layerGroup);
+function hideBasemapBikeLayers(targetMap, show = false) {
+  for (const lid of OFFICIAL_BIKE_ROUTE_LAYERS) {
+    if (targetMap.getLayer(lid)) {
+      targetMap.setLayoutProperty(lid, "visibility", show ? "visible" : "none");
+    }
   }
+}
+
+function attachHoverPopup(targetMap, layerIds, existingPopupRef) {
+  let popup = existingPopupRef || null;
+  targetMap.on("mousemove", (e) => {
+    if (!targetMap.isStyleLoaded()) return;
+    const present = layerIds.filter(id => targetMap.getLayer(id));
+    if (!present.length) return;
+    const box = [[e.point.x - 5, e.point.y - 5], [e.point.x + 5, e.point.y + 5]];
+    const hits = targetMap.queryRenderedFeatures(box, { layers: present });
+    if (hits.length > 0 && hits[0].properties?.tooltipHtml) {
+      targetMap.getCanvas().style.cursor = "pointer";
+      if (!popup) {
+        popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 });
+      }
+      popup.setLngLat(e.lngLat).setHTML(hits[0].properties.tooltipHtml).addTo(targetMap);
+    } else {
+      targetMap.getCanvas().style.cursor = "";
+      if (popup) {
+        popup.remove();
+        popup = null;
+      }
+    }
+  });
+  targetMap.on("mouseout", () => {
+    if (popup) {
+      popup.remove();
+      popup = null;
+    }
+  });
+}
+
+function buildRouteGeoJSON(route, infraColors) {
+  const lineFeatures = [];
+  const crossingFeatures = [];
+  const boundsPts = [];
+  if (route.start) boundsPts.push(route.start);
+  if (route.end) boundsPts.push(route.end);
+
+  (route.segments || []).forEach(seg => {
+    const line = toGeoLine(seg.c);
+    if (line.length < 2) return;
+    const color = infraColors[seg.t] || "#60a5fa";
+    const isCrossing = seg.t === "crossing_safe" || seg.t === "crossing_unsafe";
+    lineFeatures.push({
+      type: "Feature",
+      geometry: { type: "LineString", coordinates: line },
+      properties: {
+        color,
+        width: isCrossing ? 6 : 4,
+        tooltipHtml: `<strong>${escapeHtml(seg.n)}</strong><br/>${escapeHtml(seg.t)} · ${Math.round(seg.l)}m`,
+      },
+    });
+    seg.c.forEach(p => boundsPts.push(p));
+  });
+
+  (route.crossings || []).forEach(c => {
+    if (c.type === "crossing_unsafe") {
+      crossingFeatures.push({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [Number(c.lon), Number(c.lat)] },
+        properties: {
+          tooltipHtml: `Unsafe crossing: ${escapeHtml(c.name)}`,
+        },
+      });
+    }
+  });
+
+  return { lineFeatures, crossingFeatures, boundsPts };
+}
+
+function applyRouteToMap(targetMap, route, infraColors, markerSink) {
+  hideBasemapBikeLayers(targetMap, false);
+  const { lineFeatures, crossingFeatures, boundsPts } = buildRouteGeoJSON(route, infraColors);
+
+  const setOrAdd = (id, features) => {
+    const fc = { type: "FeatureCollection", features };
+    const existing = targetMap.getSource(id);
+    if (existing) existing.setData(fc);
+    else targetMap.addSource(id, { type: "geojson", data: fc });
+  };
+
+  setOrAdd("gr-route-lines", lineFeatures);
+  if (!targetMap.getLayer("gr-route-lines-layer")) {
+    targetMap.addLayer({
+      id: "gr-route-lines-layer",
+      type: "line",
+      source: "gr-route-lines",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": ["coalesce", ["get", "color"], "#60a5fa"],
+        "line-width": ["coalesce", ["get", "width"], 4],
+        "line-opacity": 0.95,
+      },
+    });
+  }
+
+  setOrAdd("gr-route-crossings", crossingFeatures);
+  if (!targetMap.getLayer("gr-route-crossings-layer")) {
+    targetMap.addLayer({
+      id: "gr-route-crossings-layer",
+      type: "circle",
+      source: "gr-route-crossings",
+      paint: {
+        "circle-radius": 5,
+        "circle-color": "#ff9100",
+        "circle-stroke-color": "#ffffff",
+        "circle-stroke-width": 1.5,
+      },
+    });
+  }
+
+  markerSink.forEach(m => m.remove());
+  markerSink.length = 0;
+  if (route.start) {
+    markerSink.push(new maplibregl.Marker({ element: makePinElement("pin-s", "S"), anchor: "center" }).setLngLat(toLngLat(route.start)).addTo(targetMap));
+  }
+  (route.waypoints || []).forEach((wp, i) => {
+    markerSink.push(new maplibregl.Marker({ element: makePinElement("pin-w", String(i + 1)), anchor: "center" }).setLngLat(toLngLat(wp)).addTo(targetMap));
+  });
+  if (route.end) {
+    markerSink.push(new maplibregl.Marker({ element: makePinElement("pin-e", "E"), anchor: "center" }).setLngLat(toLngLat(route.end)).addTo(targetMap));
+  }
+
+  return boundsPts;
+}
+
+function applyLayerInspectionToMap(targetMap, inspection, layerColors, markerSink) {
+  hideBasemapBikeLayers(targetMap, false);
+  markerSink.forEach(m => m.remove());
+  markerSink.length = 0;
+
   const palette = layerColors || {
     paths: "#38bdf8",
     protected: "#6366f1",
@@ -516,78 +674,121 @@ function renderLayerInspectionIntoLayer(inspection, layerGroup, canvasRenderer, 
     designated: "#c084fc",
     other: "#94a3b8",
   };
-  (inspection.polylines || []).forEach(pl => {
-    if (!pl.c || pl.c.length < 2) return;
+  const lineFeatures = (inspection.polylines || []).flatMap(pl => {
+    const line = toGeoLine(pl.c);
+    if (line.length < 2) return [];
     const cat = pl.cat || "other";
-    const color = palette[cat] || "#94a3b8";
-    const weight = cat === "paths" ? 3.5 : (cat === "protected" ? 3.0 : 2.6);
-    L.polyline(pl.c, {
-      color,
-      weight,
-      opacity: 0.72,
-      lineCap: "round",
-      lineJoin: "round",
-      renderer: canvasRenderer,
-    })
-      .bindTooltip(`<strong>${escapeHtml(cat)}</strong> · ${pl.verts ?? pl.c.length} pts in box`, { sticky: true })
-      .addTo(layerGroup);
+    return [{
+      type: "Feature",
+      geometry: { type: "LineString", coordinates: line },
+      properties: {
+        color: palette[cat] || "#94a3b8",
+        width: cat === "paths" ? 3.5 : (cat === "protected" ? 3.0 : 2.6),
+        tooltipHtml: `<strong>${escapeHtml(cat)}</strong> · ${pl.verts ?? pl.c.length} pts in box`,
+      },
+    }];
   });
+
+  const bboxFeatures = [];
+  if (inspection.bbox && inspection.bbox.length === 4) {
+    const [s, w, n, e] = inspection.bbox;
+    bboxFeatures.push({
+      type: "Feature",
+      geometry: { type: "LineString", coordinates: [[w, s], [e, s], [e, n], [w, n], [w, s]] },
+      properties: {},
+    });
+  }
+
+  const setOrAdd = (id, features) => {
+    const fc = { type: "FeatureCollection", features };
+    const existing = targetMap.getSource(id);
+    if (existing) existing.setData(fc);
+    else targetMap.addSource(id, { type: "geojson", data: fc });
+  };
+
+  setOrAdd("gr-insp-bbox", bboxFeatures);
+  if (!targetMap.getLayer("gr-insp-bbox-layer")) {
+    targetMap.addLayer({
+      id: "gr-insp-bbox-layer",
+      type: "line",
+      source: "gr-insp-bbox",
+      paint: { "line-color": "#94a3b8", "line-width": 1.2, "line-opacity": 0.5, "line-dasharray": [3, 3] },
+    });
+  }
+
+  setOrAdd("gr-insp-lines", lineFeatures);
+  if (!targetMap.getLayer("gr-insp-lines-layer")) {
+    targetMap.addLayer({
+      id: "gr-insp-lines-layer",
+      type: "line",
+      source: "gr-insp-lines",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": ["coalesce", ["get", "color"], "#94a3b8"],
+        "line-width": ["coalesce", ["get", "width"], 2.6],
+        "line-opacity": 0.78,
+      },
+    });
+  }
 }
 
-function renderRouteIntoLayer(route, layerGroup, canvasRenderer, infraColors) {
-  const boundsPts = [];
-  if (route.start) boundsPts.push(route.start);
-  if (route.end) boundsPts.push(route.end);
+function unmountCardMap(entry) {
+  if (!entry || !entry.map) return;
+  entry.markers.forEach(m => m.remove());
+  entry.markers = [];
+  try { entry.map.remove(); } catch (_) {}
+  entry.map = null;
+  activeCardMapOrder = activeCardMapOrder.filter(x => x !== entry);
+}
 
-  (route.segments || []).forEach(seg => {
-    if (!seg.c || seg.c.length < 2) return;
-    const color = infraColors[seg.t] || "#60a5fa";
-    const isCrossing = seg.t === "crossing_safe" || seg.t === "crossing_unsafe";
-    const poly = L.polyline(seg.c, {
-      color,
-      weight: isCrossing ? 6 : 4,
-      opacity: 0.95,
-      renderer: canvasRenderer,
-    });
-    poly.bindTooltip(
-      `<strong>${escapeHtml(seg.n)}</strong><br/>${escapeHtml(seg.t)} · ${Math.round(seg.l)}m`,
-      { sticky: true }
-    );
-    poly.addTo(layerGroup);
-    seg.c.forEach(p => boundsPts.push(p));
+function mountCardMap(entry) {
+  if (!entry || entry.map) return;
+  while (activeCardMapOrder.length >= MAX_ACTIVE_CARD_MAPS) {
+    const oldest = activeCardMapOrder.shift();
+    if (oldest && oldest !== entry) unmountCardMap(oldest);
+  }
+
+  const container = document.getElementById(entry.containerId);
+  if (!container) return;
+
+  const initialCenter = entry.center
+    ? toLngLat(entry.center)
+    : (entry.route?.start ? toLngLat(entry.route.start) : [-105.20, 39.98]);
+  const map = new maplibregl.Map({
+    container,
+    style: styleUrl(),
+    center: initialCenter,
+    zoom: entry.zoom || 13,
+    scrollZoom: false,
+    attributionControl: { compact: true },
   });
+  entry.map = map;
+  entry.markers = [];
+  activeCardMapOrder.push(entry);
 
-  (route.crossings || []).forEach(c => {
-    if (c.type === "crossing_unsafe") {
-      L.circleMarker([c.lat, c.lon], {
-        radius: 5,
-        color: "#fff",
-        weight: 1.5,
-        fillColor: "#ff9100",
-        fillOpacity: 1,
-        renderer: canvasRenderer,
-      }).bindTooltip(`Unsafe crossing: ${escapeHtml(c.name)}`).addTo(layerGroup);
+  const renderContent = () => {
+    if (!entry.map) return;
+    if (entry.kind === "route") {
+      const pts = applyRouteToMap(map, entry.route, latestData?.infra_colors || {}, entry.markers);
+      entry.bounds = boundsFromLatLngs(pts);
+      if (entry.bounds) map.fitBounds(entry.bounds, { padding: 22, duration: 0 });
+    } else {
+      applyLayerInspectionToMap(map, entry.inspection, latestData?.official_layer_colors, entry.markers);
+      map.jumpTo({ center: toLngLat(entry.center), zoom: entry.zoom || 16 });
     }
-  });
-
-  if (route.start) {
-    L.marker(route.start, { icon: makePin("pin-s", "S") }).bindTooltip("Start").addTo(layerGroup);
-  }
-  (route.waypoints || []).forEach((wp, i) => {
-    L.marker(wp, { icon: makePin("pin-w", String(i + 1)) }).bindTooltip(`Waypoint ${i + 1}`).addTo(layerGroup);
-  });
-  if (route.end) {
-    L.marker(route.end, { icon: makePin("pin-e", "E") }).bindTooltip("Destination").addTo(layerGroup);
-  }
-
-  return boundsPts;
+  };
+  map.on("style.load", renderContent);
+  attachHoverPopup(map, ["gr-route-lines-layer", "gr-route-crossings-layer", "gr-insp-lines-layer"]);
 }
 
 function clearMaps() {
-  mapInstances.forEach(inst => {
-    try { inst.map.remove(); } catch (_) {}
-  });
-  mapInstances = [];
+  if (cardObserver) {
+    cardObserver.disconnect();
+    cardObserver = null;
+  }
+  cardEntries.forEach(unmountCardMap);
+  cardEntries = [];
+  activeCardMapOrder = [];
 }
 
 function applyFilter() {
@@ -598,8 +799,11 @@ function applyFilter() {
     else if (activeFilter === "boulder") show = card.dataset.group === "boulder";
     else if (activeFilter === "layer") show = card.dataset.kind === "layer";
     card.style.display = show ? "" : "none";
-    if (show && mapInstances[idx]) {
-      setTimeout(() => mapInstances[idx].map.invalidateSize(), 20);
+    const entry = cardEntries[idx];
+    if (!show && entry?.map) {
+      unmountCardMap(entry);
+    } else if (show && entry?.map) {
+      setTimeout(() => entry.map?.resize(), 20);
     }
   });
 }
@@ -639,32 +843,68 @@ function readSliderWeights() {
   return weights;
 }
 
-function renderOverview(data) {
-  const panel = document.getElementById("overview-panel");
-  if (!panel.classList.contains("open") || !data) return;
-  if (!overviewMap) {
-    overviewMap = L.map("overview-map", { preferCanvas: true });
-    overviewTileLayer = L.tileLayer(tileUrl(), { maxZoom: 19 }).addTo(overviewMap);
-    overviewContentLayer = L.layerGroup().addTo(overviewMap);
-  }
-  overviewContentLayer.clearLayers();
+function applyOverviewData(data) {
+  if (!overviewMap || !overviewMap.isStyleLoaded() || !data) return;
+  hideBasemapBikeLayers(overviewMap, false);
+  const features = [];
   const allPts = [];
-  const renderer = L.canvas({ padding: 0.5 });
   (data.routes || []).forEach((route, i) => {
     const color = route.status === "FAIL" ? "#ef4444" : `hsl(${(i * 29) % 360}, 80%, 60%)`;
     const pts = [];
     (route.segments || []).forEach(seg => (seg.c || []).forEach(p => pts.push(p)));
-    if (pts.length >= 2) {
-      L.polyline(pts, { color, weight: 3.5, opacity: 0.85, renderer })
-        .bindTooltip(`#${i + 1} ${escapeHtml(route.name)} (${route.miles.toFixed(2)} mi · ${route.status})`, { sticky: true })
-        .addTo(overviewContentLayer);
+    const geo = toGeoLine(pts);
+    if (geo.length >= 2) {
+      features.push({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: geo },
+        properties: {
+          color,
+          tooltipHtml: `#${i + 1} ${escapeHtml(route.name)} (${route.miles.toFixed(2)} mi · ${route.status})`,
+        },
+      });
       pts.forEach(p => allPts.push(p));
     }
   });
-  setTimeout(() => {
-    overviewMap.invalidateSize();
-    if (allPts.length >= 2) overviewMap.fitBounds(L.latLngBounds(allPts), { padding: [24, 24] });
-  }, 20);
+  const fc = { type: "FeatureCollection", features };
+  const existing = overviewMap.getSource("gr-overview");
+  if (existing) existing.setData(fc);
+  else overviewMap.addSource("gr-overview", { type: "geojson", data: fc });
+  if (!overviewMap.getLayer("gr-overview-layer")) {
+    overviewMap.addLayer({
+      id: "gr-overview-layer",
+      type: "line",
+      source: "gr-overview",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": ["coalesce", ["get", "color"], "#38bdf8"],
+        "line-width": 3.5,
+        "line-opacity": 0.85,
+      },
+    });
+  }
+  const bounds = boundsFromLatLngs(allPts);
+  if (bounds) overviewMap.fitBounds(bounds, { padding: 24, duration: 0 });
+}
+
+function renderOverview(data) {
+  const panel = document.getElementById("overview-panel");
+  if (!panel.classList.contains("open") || !data) return;
+  if (!overviewMap) {
+    overviewMap = new maplibregl.Map({
+      container: "overview-map",
+      style: styleUrl(),
+      center: [-105.16, 39.98],
+      zoom: 11,
+      attributionControl: { compact: true },
+    });
+    overviewMap.on("style.load", () => applyOverviewData(latestData));
+    attachHoverPopup(overviewMap, ["gr-overview-layer"], overviewHoverPopup);
+  } else {
+    setTimeout(() => {
+      overviewMap.resize();
+      applyOverviewData(data);
+    }, 20);
+  }
 }
 
 function renderDashboard(data) {
@@ -691,8 +931,7 @@ function renderDashboard(data) {
   document.getElementById("filter-failed").textContent = `Failed (${failedAll})`;
   document.getElementById("filter-layer").textContent = `Bike Layer (${layerSummary.total})`;
 
-  const banner = document.getElementById("status-banner");
-  banner.style.display = "none";
+  document.getElementById("status-banner").style.display = "none";
 
   const grid = document.getElementById("cards-grid");
   grid.innerHTML = "";
@@ -703,6 +942,7 @@ function renderDashboard(data) {
     card.dataset.kind = "route";
     card.dataset.status = route.status.toLowerCase();
     card.dataset.group = route.group;
+    card.dataset.cardIdx = String(idx);
 
     const weightsBadge = route.weights ? `<span class="badge badge-info">custom weights</span>` : "";
     const statusBadge = route.status === "PASS"
@@ -747,24 +987,15 @@ function renderDashboard(data) {
       </div>
     `;
     grid.appendChild(card);
-
-    const map = L.map(`map-${idx}`, {
-      zoomControl: false,
-      scrollWheelZoom: false,
-      preferCanvas: true,
+    cardEntries.push({
+      containerId: `map-${idx}`,
+      cardEl: card,
+      map: null,
+      markers: [],
+      bounds: null,
+      route,
+      kind: "route",
     });
-    const tileLayer = L.tileLayer(tileUrl(), { maxZoom: 19 }).addTo(map);
-    const canvasRenderer = L.canvas({ padding: 0.5 });
-    const group = L.layerGroup().addTo(map);
-    const boundsPts = renderRouteIntoLayer(route, group, canvasRenderer, data.infra_colors || {});
-    let bounds = null;
-    if (boundsPts.length >= 2) {
-      bounds = L.latLngBounds(boundsPts);
-      map.fitBounds(bounds, { padding: [22, 22] });
-    } else if (route.start) {
-      map.setView(route.start, 13);
-    }
-    mapInstances.push({ map, tileLayer, bounds, route, kind: "route" });
   });
 
   const routeCount = (data.routes || []).length;
@@ -775,6 +1006,7 @@ function renderDashboard(data) {
     card.dataset.kind = "layer";
     card.dataset.status = insp.status.toLowerCase();
     card.dataset.group = insp.group || "broomfield";
+    card.dataset.cardIdx = String(mapIdx);
 
     const statusBadge = insp.status === "PASS"
       ? `<span class="badge badge-pass">PASS</span>`
@@ -810,29 +1042,65 @@ function renderDashboard(data) {
       </div>
     `;
     grid.appendChild(card);
-
-    const map = L.map(`map-${mapIdx}`, {
-      zoomControl: false,
-      scrollWheelZoom: false,
-      preferCanvas: true,
-    });
-    const tileLayer = L.tileLayer(tileUrl(), { maxZoom: 19 }).addTo(map);
-    const canvasRenderer = L.canvas({ padding: 0.5 });
-    const group = L.layerGroup().addTo(map);
-    renderLayerInspectionIntoLayer(insp, group, canvasRenderer, data.official_layer_colors);
-    map.setView(insp.center, insp.zoom || 17);
-    mapInstances.push({
-      map,
-      tileLayer,
+    cardEntries.push({
+      containerId: `map-${mapIdx}`,
+      cardEl: card,
+      map: null,
+      markers: [],
       center: insp.center,
-      zoom: insp.zoom || 17,
+      zoom: insp.zoom || 16,
       inspection: insp,
       kind: "layer",
     });
   });
 
+  if (typeof IntersectionObserver !== "undefined") {
+    cardObserver = new IntersectionObserver((entries) => {
+      entries.forEach((ioEntry) => {
+        const idx = Number(ioEntry.target.dataset.cardIdx);
+        const item = cardEntries[idx];
+        if (!item) return;
+        if (ioEntry.isIntersecting && item.cardEl.style.display !== "none") {
+          mountCardMap(item);
+        }
+      });
+    }, { rootMargin: "150px 0px" });
+    cardEntries.forEach(item => cardObserver.observe(item.cardEl));
+  } else {
+    cardEntries.slice(0, MAX_ACTIVE_CARD_MAPS).forEach(mountCardMap);
+  }
+
   applyFilter();
   renderOverview(data);
+}
+
+function applyModalRender() {
+  if (!modalMap || !modalMap.isStyleLoaded() || !modalRenderSpec || !latestData) return;
+  if (modalRenderSpec.kind === "route") {
+    const pts = applyRouteToMap(modalMap, modalRenderSpec.route, latestData.infra_colors || {}, modalMarkers);
+    const bounds = boundsFromLatLngs(pts);
+    if (bounds) modalMap.fitBounds(bounds, { padding: 36, duration: 0 });
+  } else {
+    applyLayerInspectionToMap(modalMap, modalRenderSpec.inspection, latestData.official_layer_colors, modalMarkers);
+    modalMap.jumpTo({
+      center: toLngLat(modalRenderSpec.inspection.center),
+      zoom: Math.min(18, (modalRenderSpec.inspection.zoom || 16) + 1),
+    });
+  }
+}
+
+function ensureModalMap() {
+  if (modalMap) return;
+  modalMap = new maplibregl.Map({
+    container: "modal-map",
+    style: styleUrl(),
+    center: [-105.16, 39.98],
+    zoom: 12,
+    attributionControl: { compact: true },
+  });
+  modalMap.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
+  modalMap.on("style.load", applyModalRender);
+  attachHoverPopup(modalMap, ["gr-route-lines-layer", "gr-route-crossings-layer", "gr-insp-lines-layer"], modalHoverPopup);
 }
 
 function openLayerModal(inspection) {
@@ -841,21 +1109,11 @@ function openLayerModal(inspection) {
   document.getElementById("modal-title").textContent =
     `${inspection.name} (${inspection.total_polylines} lines · ${inspection.status})`;
   modal.classList.add("open");
-  if (!modalMap) {
-    modalMap = L.map("modal-map", { preferCanvas: true });
-    modalTileLayer = L.tileLayer(tileUrl(), { maxZoom: 19 }).addTo(modalMap);
-    modalContentLayer = L.layerGroup().addTo(modalMap);
-  }
-  modalContentLayer.clearLayers();
-  renderLayerInspectionIntoLayer(
-    inspection,
-    modalContentLayer,
-    L.canvas({ padding: 0.5 }),
-    latestData.official_layer_colors
-  );
+  modalRenderSpec = { kind: "layer", inspection };
+  ensureModalMap();
   setTimeout(() => {
-    modalMap.invalidateSize();
-    modalMap.setView(inspection.center, Math.min(18, (inspection.zoom || 17) + 1));
+    modalMap.resize();
+    if (modalMap.isStyleLoaded()) applyModalRender();
   }, 30);
 }
 
@@ -865,16 +1123,11 @@ function openModal(route) {
   document.getElementById("modal-title").textContent =
     `${route.name} (${route.miles.toFixed(2)} mi · ${route.status})`;
   modal.classList.add("open");
-  if (!modalMap) {
-    modalMap = L.map("modal-map", { preferCanvas: true });
-    modalTileLayer = L.tileLayer(tileUrl(), { maxZoom: 19 }).addTo(modalMap);
-    modalContentLayer = L.layerGroup().addTo(modalMap);
-  }
-  modalContentLayer.clearLayers();
-  const pts = renderRouteIntoLayer(route, modalContentLayer, L.canvas({ padding: 0.5 }), latestData.infra_colors || {});
+  modalRenderSpec = { kind: "route", route };
+  ensureModalMap();
   setTimeout(() => {
-    modalMap.invalidateSize();
-    if (pts.length >= 2) modalMap.fitBounds(L.latLngBounds(pts), { padding: [36, 36] });
+    modalMap.resize();
+    if (modalMap.isStyleLoaded()) applyModalRender();
   }, 30);
 }
 
@@ -922,10 +1175,10 @@ async function fetchGoldenRoutes(weightsOverride = null) {
 document.getElementById("cards-grid").addEventListener("click", e => {
   const resetIdx = e.target.getAttribute("data-reset");
   if (resetIdx !== null) {
-    const inst = mapInstances[Number(resetIdx)];
-    if (inst) {
-      if (inst.bounds) inst.map.fitBounds(inst.bounds, { padding: [22, 22] });
-      else if (inst.center) inst.map.setView(inst.center, inst.zoom || 17);
+    const entry = cardEntries[Number(resetIdx)];
+    if (entry && entry.map) {
+      if (entry.bounds) entry.map.fitBounds(entry.bounds, { padding: 22, duration: 300 });
+      else if (entry.center) entry.map.easeTo({ center: toLngLat(entry.center), zoom: entry.zoom || 16, duration: 300 });
     }
     return;
   }
@@ -992,12 +1245,14 @@ document.getElementById("btn-weights-reset").addEventListener("click", () => {
 });
 
 document.getElementById("btn-basemap").addEventListener("click", function() {
-  tileStyle = tileStyle === "dark" ? "light" : "dark";
-  this.textContent = tileStyle === "dark" ? "Light Map" : "Dark Map";
-  const url = tileUrl();
-  mapInstances.forEach(inst => inst.tileLayer.setUrl(url));
-  if (overviewTileLayer) overviewTileLayer.setUrl(url);
-  if (modalTileLayer) modalTileLayer.setUrl(url);
+  mapTheme = mapTheme === "dark" ? "daylight" : "dark";
+  this.textContent = mapTheme === "dark" ? "Daylight Map" : "Dark Map";
+  const url = styleUrl();
+  cardEntries.forEach(entry => {
+    if (entry.map) entry.map.setStyle(url);
+  });
+  if (overviewMap) overviewMap.setStyle(url);
+  if (modalMap) modalMap.setStyle(url);
 });
 
 document.getElementById("btn-rerun").addEventListener("click", () => {

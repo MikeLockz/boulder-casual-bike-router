@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Colorado Bike Map</title>
     
-    <!-- Leaflet CSS -->
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+    <!-- MapLibre GL JS CSS (vendored 5.x) -->
+    <link rel="stylesheet" href="vendor/maplibre-gl.css" />
     
     <!-- Google Fonts (Outfit) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -211,8 +211,20 @@
                         <i class="fa-solid fa-chevron-down chevron"></i>
                     </summary>
                     <div class="section-content">
-                        <p class="section-desc">Toggle additional GIS data overlays on the map.</p>
-                        
+                        <p class="section-desc">Switch map style and toggle official Front Range bike network overlays.</p>
+
+                        <div class="map-theme-group">
+                            <span class="map-theme-label"><i class="fa-solid fa-palette"></i> Map Style</span>
+                            <div class="map-theme-switcher" role="radiogroup" aria-label="Map style theme">
+                                <button type="button" class="map-theme-btn active" data-map-theme="dark" aria-pressed="true">
+                                    <i class="fa-solid fa-moon"></i> Dark
+                                </button>
+                                <button type="button" class="map-theme-btn" data-map-theme="daylight" aria-pressed="false">
+                                    <i class="fa-solid fa-sun"></i> Daylight
+                                </button>
+                            </div>
+                        </div>
+
                         <div class="layer-toggle-group">
                             <label class="switch-container">
                                 <span class="switch-label"><i class="fa-solid fa-bicycle"></i> Official Bike Routes</span>
@@ -697,7 +709,10 @@
             </div>
         </div>
 
-        <!-- Floating Locate Me Button on Map -->
+        <!-- Floating Map Style & Locate Me Buttons on Map -->
+        <button id="btn-toggle-map-theme" class="map-floating-btn map-theme-floating-btn" title="Switch between Dark and Daylight map">
+            <i class="fa-solid fa-sun"></i>
+        </button>
         <button id="btn-locate-map" class="map-floating-btn" title="Find my location">
             <i class="fa-solid fa-location-crosshairs"></i>
         </button>
@@ -716,8 +731,8 @@
         <main id="map" class="map-view"></main>
     </div>
 
-    <!-- Leaflet JS -->
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <!-- MapLibre GL JS (vendored 5.x) -->
+    <script src="vendor/maplibre-gl.js"></script>
     
     <!-- Custom JS -->
     <script defer src="/a/script.js" data-website-id="4ee143d9-1b6c-467b-b39d-bb354e5373d5" data-host-url="/a" data-performance="true"></script>

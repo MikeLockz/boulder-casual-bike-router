@@ -14,11 +14,13 @@ const Navigation = (() => {
         position: null,        // { lat, lng, accuracy, speed, heading }
         lastPositions: [],     // For smoothing + bearing calc
         heading: 0,            // Degrees from north
+        lastCameraBearing: null,
+        lastCameraUpdateMs: 0,
         muted: false,
-        mapPaneEl: null,
+        mapInstance: null,
         userMarker: null,
         headingConeMarker: null,
-        originalMapState: null, // { center, zoom, bearing } to restore on exit
+        originalMapState: null, // { center, zoom, bearing, pitch } to restore on exit
         routeId: null,
         lastLoggedPosition: null,
         lastLoggedTime: 0,
@@ -59,13 +61,15 @@ const Navigation = (() => {
         ANNOUNCED_CONFIRM.clear();
 
         // Save map state for restore
+        state.mapInstance = mapInstance;
+        state.lastCameraBearing = null;
+        state.lastCameraUpdateMs = 0;
         state.originalMapState = {
             center: mapInstance.getCenter(),
-            zoom: mapInstance.getZoom()
+            zoom: mapInstance.getZoom(),
+            bearing: typeof mapInstance.getBearing === 'function' ? mapInstance.getBearing() : 0,
+            pitch: typeof mapInstance.getPitch === 'function' ? mapInstance.getPitch() : 0
         };
-
-        // Get map pane for rotation
-        state.mapPaneEl = document.querySelector('.leaflet-map-pane');
 
         // Show nav overlay
         showOverlay();
@@ -109,8 +113,8 @@ const Navigation = (() => {
             };
         }
 
-        // Zoom in for navigation
-        mapInstance.setZoom(17);
+        // Zoom in for flat 2D navigation
+        mapInstance.easeTo({ zoom: 17, pitch: 0, duration: 400 });
 
         // Request wake lock
         requestWakeLock();
@@ -162,26 +166,33 @@ const Navigation = (() => {
         // End route logging
         endRouteLogging();
 
+        // Stop compass listener
+        window.removeEventListener('deviceorientation', onDeviceOrientation);
+
         // Remove user marker
-        if (state.userMarker && mapInstance) {
-            mapInstance.removeLayer(state.userMarker);
+        if (state.userMarker) {
+            state.userMarker.remove();
             state.userMarker = null;
         }
-        if (state.headingConeMarker && mapInstance) {
-            mapInstance.removeLayer(state.headingConeMarker);
+        if (state.headingConeMarker) {
+            state.headingConeMarker.remove();
             state.headingConeMarker = null;
         }
 
-        // Reset map rotation
-        if (state.mapPaneEl) {
-            state.mapPaneEl.style.transform = '';
-            state.mapPaneEl.style.transformOrigin = '';
+        // Restore map view (including bearing & pitch)
+        const targetMap = mapInstance || state.mapInstance;
+        if (state.originalMapState && targetMap) {
+            targetMap.easeTo({
+                center: state.originalMapState.center,
+                zoom: state.originalMapState.zoom,
+                bearing: state.originalMapState.bearing || 0,
+                pitch: state.originalMapState.pitch || 0,
+                duration: 500
+            });
         }
-
-        // Restore map view
-        if (state.originalMapState && mapInstance) {
-            mapInstance.setView(state.originalMapState.center, state.originalMapState.zoom, { animate: true });
-        }
+        state.mapInstance = null;
+        state.lastCameraBearing = null;
+        state.lastCameraUpdateMs = 0;
 
         // Hide overlay
         hideOverlay();
@@ -255,14 +266,18 @@ const Navigation = (() => {
             }
         }
 
-        // Update blue dot
+        // Update blue dot & heading cone
         updateUserMarker(mapInstance, smoothLat, smoothLng);
 
-        // Re-center map on user
-        mapInstance.panTo([smoothLat, smoothLng], { animate: true, duration: 0.5 });
-
-        // Rotate map to heading
-        rotateMap();
+        // Smoothly re-center and rotate map natively with MapLibre GL JS
+        mapInstance.easeTo({
+            center: [smoothLng, smoothLat],
+            bearing: state.heading,
+            pitch: 0,
+            duration: 450
+        });
+        state.lastCameraBearing = state.heading;
+        state.lastCameraUpdateMs = Date.now();
 
         // Check maneuver proximity
         checkManeuvers();
@@ -312,56 +327,65 @@ const Navigation = (() => {
 
     // --- User Marker ---
     function updateUserMarker(mapInstance, lat, lng) {
+        if (!state.headingConeMarker) {
+            const coneWrap = document.createElement('div');
+            coneWrap.className = 'nav-cone-marker';
+            coneWrap.style.pointerEvents = 'none';
+            coneWrap.style.zIndex = '9998';
+            coneWrap.innerHTML = `<div class="nav-heading-cone" id="nav-heading-cone"></div>`;
+            state.headingConeMarker = new maplibregl.Marker({
+                element: coneWrap,
+                anchor: 'center',
+                rotationAlignment: 'map',
+                pitchAlignment: 'map'
+            })
+                .setLngLat([lng, lat])
+                .setRotation(state.heading)
+                .addTo(mapInstance);
+        } else {
+            state.headingConeMarker.setLngLat([lng, lat]);
+            state.headingConeMarker.setRotation(state.heading);
+        }
+
         if (!state.userMarker) {
-            const dotHtml = `
+            const dotWrap = document.createElement('div');
+            dotWrap.className = 'nav-user-marker';
+            dotWrap.style.pointerEvents = 'none';
+            dotWrap.style.zIndex = '9999';
+            dotWrap.innerHTML = `
                 <div class="nav-user-dot-outer">
                     <div class="nav-user-dot-inner"></div>
                 </div>
             `;
-            state.userMarker = L.marker([lat, lng], {
-                icon: L.divIcon({
-                    html: dotHtml,
-                    iconSize: [24, 24],
-                    iconAnchor: [12, 12],
-                    className: 'nav-user-marker'
-                }),
-                zIndexOffset: 9999,
-                interactive: false
-            }).addTo(mapInstance);
+            state.userMarker = new maplibregl.Marker({
+                element: dotWrap,
+                anchor: 'center'
+            })
+                .setLngLat([lng, lat])
+                .addTo(mapInstance);
         } else {
-            state.userMarker.setLatLng([lat, lng]);
-        }
-
-        // Heading cone
-        if (!state.headingConeMarker) {
-            const coneHtml = `<div class="nav-heading-cone" id="nav-heading-cone"></div>`;
-            state.headingConeMarker = L.marker([lat, lng], {
-                icon: L.divIcon({
-                    html: coneHtml,
-                    iconSize: [60, 60],
-                    iconAnchor: [30, 30],
-                    className: 'nav-cone-marker'
-                }),
-                zIndexOffset: 9998,
-                interactive: false
-            }).addTo(mapInstance);
-        } else {
-            state.headingConeMarker.setLatLng([lat, lng]);
-        }
-
-        // Rotate cone with heading (relative to map, so use raw heading since map is rotated)
-        const coneEl = document.getElementById('nav-heading-cone');
-        if (coneEl) {
-            coneEl.style.transform = `rotate(${state.heading}deg)`;
+            state.userMarker.setLngLat([lng, lat]);
         }
     }
 
     // --- Map Rotation ---
     function rotateMap() {
-        if (!state.mapPaneEl) return;
-        const rotation = -state.heading; // Counter-rotate so heading points up
-        state.mapPaneEl.style.transformOrigin = '50% 50%';
-        state.mapPaneEl.style.transform = `rotate(${rotation}deg)`;
+        if (!state.mapInstance) return;
+        const now = Date.now();
+        const prev = state.lastCameraBearing;
+        let delta = prev === null ? 360 : Math.abs(((state.heading - prev + 540) % 360) - 180);
+        if (delta < 3 && (now - state.lastCameraUpdateMs) < 1000) return;
+
+        if (state.headingConeMarker) {
+            state.headingConeMarker.setRotation(state.heading);
+        }
+        state.mapInstance.easeTo({
+            bearing: state.heading,
+            pitch: 0,
+            duration: 250
+        });
+        state.lastCameraBearing = state.heading;
+        state.lastCameraUpdateMs = now;
     }
 
     // --- Device Orientation (compass) ---
@@ -407,6 +431,7 @@ const Navigation = (() => {
                 state._hasDeviceHeading = true;
                 updateNavPermissionsPanel();
             }
+            rotateMap();
         }
     }
 

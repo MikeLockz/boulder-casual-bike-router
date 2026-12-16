@@ -623,21 +623,6 @@ struct GeoJSONFeatureCollection: Codable {
     let features: [GeoJSONFeature]
 }
 
-struct BikeRouteOverlayGroup: Identifiable {
-    let id: String
-    let category: String
-    let displayName: String
-    let facilityTypes: [String]
-    let coordinatePaths: [[CLLocationCoordinate2D]]
-}
-
-struct BikeRouteOverlay: Identifiable {
-    let id: String
-    let facilityType: String
-    let name: String
-    let coordinates: [CLLocationCoordinate2D]
-}
-
 struct NavigationStartRequest: Codable {
     let region: String
     let displayName: String?

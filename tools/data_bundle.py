@@ -24,6 +24,7 @@ DEFAULT_MANIFEST_PATH = os.path.join(DEFAULT_BACKEND_DIR, "data_bundle.json")
 DEFAULT_REPO = "MikeLockz/colorado-bike-map"
 
 BUNDLE_FILENAMES = (
+    "bike-routes.pmtiles",
     "boulder_bike_offstreet_data.json",
     "boulder_bike_stress_data.json",
     "boulder_county_bike_offstreet_data.json",
@@ -47,11 +48,15 @@ _SLIM_GIS_KEEP = {
     "boulder_bike_stress_data.json": (
         "BIKESTRESS",
         "FACILITYTYPE",
+        "STREETNAME",
+        "NAME",
         "SOURCE_PRIORITY",
         "SOURCE_REGION",
     ),
     "boulder_bike_offstreet_data.json": (
         "FACILITYTYPE",
+        "NAME",
+        "STREETNAME",
         "BICYCLES",
         "EBIKE",
         "COMFORT_CLASS",
@@ -116,7 +121,11 @@ def _round_coords_recursive(coords, precision=6):
 
 
 def slim_data_file(filename, source_path, dest_path, precision=6):
-    """Write a compact, rounded copy of a routing/place/GIS JSON file."""
+    """Write a compact, rounded copy of a routing/place/GIS JSON file, or copy binary files as-is."""
+    if not filename.endswith(".json"):
+        shutil.copy2(source_path, dest_path)
+        os.chmod(dest_path, 0o644)
+        return
     with open(source_path, "r", encoding="utf-8") as handle:
         data = json.load(handle)
 

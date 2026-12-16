@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		10DD835E2FD7BC6C00AFBA1A /* ColoradoBikeMap Watch App.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 10DD833E2FD7BC6A00AFBA1A /* ColoradoBikeMap Watch App.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A1B2C3D42FD9000100112233 /* MapLibre in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D42FD9000200112233 /* MapLibre */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -109,6 +110,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1B2C3D42FD9000100112233 /* MapLibre in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -198,6 +200,7 @@
 			);
 			name = ColoradoBikeMap;
 			packageProductDependencies = (
+				A1B2C3D42FD9000200112233 /* MapLibre */,
 			);
 			productName = ColoradoBikeMap;
 			productReference = 107CE8702FD3372C004D1566 /* ColoradoBikeMap.app */;
@@ -365,6 +368,9 @@
 			);
 			mainGroup = 107CE8672FD3372C004D1566;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A1B2C3D42FD9000300112233 /* XCRemoteSwiftPackageReference "maplibre-gl-native-distribution" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 107CE8712FD3372C004D1566 /* Products */;
 			projectDirPath = "";
@@ -1003,6 +1009,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A1B2C3D42FD9000300112233 /* XCRemoteSwiftPackageReference "maplibre-gl-native-distribution" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/maplibre/maplibre-gl-native-distribution";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 6.31.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A1B2C3D42FD9000200112233 /* MapLibre */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1B2C3D42FD9000300112233 /* XCRemoteSwiftPackageReference "maplibre-gl-native-distribution" */;
+			productName = MapLibre;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 107CE8682FD3372C004D1566 /* Project object */;
 }

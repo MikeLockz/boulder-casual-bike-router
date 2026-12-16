@@ -32,12 +32,12 @@ Use this file as the first stop in fresh chats. It captures durable context from
 
 ## Architecture
 
-- Backend: Flask app in `backend/app.py`, Python 3.11 in Docker, NetworkX routing graph, cached Boulder OSM/GIS JSON files.
-- Web frontend: static Leaflet-style app in `frontend/`, served by nginx in Docker or `python -m http.server` locally.
-- iOS app: Swift/SwiftUI project under `ios/ColoradoBikeMap/`; simulator defaults to `http://localhost:8081`, device/prod defaults to `https://bike.lockdev.com`.
+- Backend: Flask app in `backend/app.py`, Python 3.11 in Docker, Rust PyO3 / NetworkX routing graph, cached Front Range OSM/GIS JSON files, and stdlib PMTiles v3 tile/style server (`backend/pmtiles_reader.py`, `backend/map_tiles.py`).
+- Web frontend: static MapLibre GL JS 5.x app (vendored in `frontend/vendor/`) with Service Worker caching (`frontend/sw.js`), served by nginx in Docker or `python -m http.server` locally.
+- iOS app: Swift/SwiftUI project under `ios/ColoradoBikeMap/` using MapLibre Native 6.x (`MapLibreMapView.swift`, `OfflineMapManager.swift`); simulator defaults to `http://localhost:8081`, device/prod defaults to `https://bike.lockdev.com`.
 - Persistence/auth/config: PocketBase `ghcr.io/muchobien/pocketbase:0.39.1`, local data in `./pb_data`, schema in `pb_migrations/`.
 - Local Docker services: `pocketbase` on `8090`, Flask backend on `3001`, nginx frontend on `8081`.
-- nginx proxies `/api/` to `colorado-bike-map-backend:3001/api/` and `/pb/` to `pocketbase:8090/`.
+- nginx proxies `/api/`, `/map-styles/`, and `/tiles/` to `colorado-bike-map-backend:3001` and `/pb/` to `pocketbase:8090/`.
 
 ## Deployment Notes
 
@@ -204,3 +204,9 @@ During backend startup or rebuilds, the server takes time to initialize and cons
 - Gating logic: checks `os.environ.get("WERKZEUG_RUN_MAIN") == "true"` to prevent supervisor/child double initialization of graph building threads.
 - GIS data sync: `sync_gis_data.py` proactively invalidates the cached `.graph-cache.pkl` for modified regions.
 - Hot reload: use `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`; the base production Compose file never enables reload. Warm cache loads each regional graph in a few seconds. If graph-building logic or defaults change, bump `GRAPH_BUILD_VERSION` in `graph_cache.py`.
+
+## MapLibre & Vector-Tile Pipeline
+- **Basemap**: OpenFreeMap OpenMapTiles vector schema (`BASEMAP_TILEJSON_URL`, default `https://tiles.openfreemap.org/planet`) with OpenFreeMap hosted Noto Sans glyphs & sprites. Swapping to a self-hosted Planetiler `basemap.pmtiles` requires only setting `BASEMAP_TILEJSON_URL`.
+- **Canonical Styles**: `GET /map-styles/{dark,daylight}.json` served from `backend/map_styles/{dark,daylight}.json` by `backend/map_tiles.py`, dynamically resolving absolute URLs from `X-Forwarded-Proto` + `Host` (required by iOS MapLibre Native). Official bike-route vector layers (`bike-routes-designated`, `bike-routes-lanes`, `bike-routes-protected`, `bike-routes-paths`) are spliced above roads/parks and below street/place labels.
+- **Official Bike-Routes Vector Tiles**: `backend/bike-routes.pmtiles` (`z8`–`z14`, source layer `bike_routes` with `route_category`, `FACILITYTYPE`, `name`) is compiled via `tippecanoe` by `backend/build_tiles.py` (auto-invoked by `backend/sync_gis_data.py`), served by stdlib-only `backend/pmtiles_reader.py` at `/tiles/<version>/bike-routes/{tilejson.json, {z}/{x}/{y}.pbf}` with immutable `Cache-Control`, and packed into the SHA256-verified `backend/data_bundle.json` release bundle.
+- **Web & iOS Offline / Battery**: Web uses `frontend/sw.js` (cache-first for `/tiles/`, stale-while-revalidate for `/map-styles/`, opportunistic basemap caching). iOS configures `MLNNetworkConfiguration` (`httpMaximumConnectionsPerHost = 4`, custom `User-Agent`), offers a one-tap `"Front Range Bike Map"` offline pack (`z8`–`z14`, ≤ 3,000 tiles, ≤ 50 MB) in Settings via `OfflineMapManager.swift`, and uses flat 2D (`pitch = 0`), 30 FPS cap, and throttled camera updates (`>= 1s` / `> 3°` / `> 5m`) during active navigation.

@@ -1,5 +1,5 @@
 // Colorado Bike Map
-// Frontend logic using Leaflet.js
+// Frontend logic using MapLibre GL JS + self-hosted PMTiles vector tiles
 
 // Determine the API base URL dynamically based on dev vs prod environment
 const API_BASE = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
@@ -23,16 +23,14 @@ let allPresets = [];
 let startMarker = null;
 let endMarker = null;
 let routeSegments = [];
+let activeRouteBoundsPoints = [];
 let waypointMarkers = [];
 let currentWaypoints = [];
 let allCrossings = [];
 let activeCrossingMarkers = [];
-let bikeRoutesLayer = null;
-let cachedBikeRoutesGeoJSON = null;
-let cachedBikeRoutesDetail = null;
 let debugModeEnabled = false;
 let inspectModeActive = false;
-let inspectHighlightLayer = null;
+let inspectHighlightCoords = null;
 let homeLocation = null;
 let homeSelectionActive = false;
 const HOME_PROXIMITY_METERS = 50;
@@ -51,6 +49,45 @@ const ANALYTICS_SESSION_KEY = "colorado_bike_map_analytics_session_id";
 const GUEST_INSTALLATION_ID_KEY = "colorado_bike_map_guest_installation_id";
 const GUEST_TOKEN_KEY = "colorado_bike_map_guest_token";
 const OFFICIAL_ROUTES_LAYER_KEY = "show_official_bike_routes_layer";
+const MAP_THEME_KEY = "colorado_bike_map_theme";
+const VALID_MAP_THEMES = new Set(["dark", "daylight"]);
+const OFFICIAL_BIKE_ROUTE_LAYER_IDS = [
+    "bike-routes-designated",
+    "bike-routes-lanes",
+    "bike-routes-protected",
+    "bike-routes-paths"
+];
+let currentMapTheme = VALID_MAP_THEMES.has(localStorage.getItem(MAP_THEME_KEY))
+    ? localStorage.getItem(MAP_THEME_KEY)
+    : "dark";
+let mapStyleOrigin = "";
+let activeHoverPopup = null;
+let activeInfoPopup = null;
+let activeWaypointPopup = null;
+let hoveredRouteFeatureId = null;
+let mapNonPlanMode = false;
+
+const EMPTY_FEATURE_COLLECTION = { type: "FeatureCollection", features: [] };
+const dynamicOverlayData = {
+    routeCasing: EMPTY_FEATURE_COLLECTION,
+    routeSegments: EMPTY_FEATURE_COLLECTION,
+    routeCrossings: EMPTY_FEATURE_COLLECTION,
+    routeHover: EMPTY_FEATURE_COLLECTION,
+    waypoints: EMPTY_FEATURE_COLLECTION,
+    historyLine: EMPTY_FEATURE_COLLECTION,
+    historyPoint: EMPTY_FEATURE_COLLECTION,
+    inspectHighlight: EMPTY_FEATURE_COLLECTION
+};
+const PLAN_OVERLAY_LAYER_IDS = [
+    "active-route-casing-layer",
+    "active-route-segments-layer",
+    "active-route-crossings-layer",
+    "active-route-hover-layer",
+    "waypoints-circle-layer",
+    "history-route-line-layer",
+    "history-route-point-layer",
+    "inspect-highlight-layer"
+];
 let analyticsSessionId = localStorage.getItem(ANALYTICS_SESSION_KEY);
 if (!analyticsSessionId) {
     analyticsSessionId = (window.crypto?.randomUUID && window.crypto.randomUUID()) || `web-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -188,16 +225,6 @@ const OFFICIAL_ROUTE_COLORS = {
     "Bikeable Shoulder": "#94a3b8"
 };
 
-const OFFICIAL_ROUTE_CATEGORY_WEIGHTS = {
-    paths: 3.0,
-    protected: 2.8,
-    lanes: 2.4,
-    designated: 2.4,
-    other: 2.0
-};
-
-let bikeRoutesCanvasRenderer = null;
-
 // Infrastructure type to color mapping
 const INFRA_COLORS = {
     "separated_path": "#00e676",      // Emerald Green
@@ -282,7 +309,10 @@ let weightsEditorRestoreState = null;
 
 // Initialize app when DOM loads
 document.addEventListener("DOMContentLoaded", async () => {
+    registerMapServiceWorker();
+    await resolveMapStyleOrigin();
     initMap();
+    initMapThemeControls();
     initAppNavigation();
     await loadBackendConfig();
     initDebugMode();
@@ -293,6 +323,102 @@ document.addEventListener("DOMContentLoaded", async () => {
     await initAuth();
     updateLocateButtonVisuals();
 });
+
+function registerMapServiceWorker() {
+    if (!("serviceWorker" in navigator)) return;
+    if (!window.isSecureContext) return;
+    navigator.serviceWorker.register("/sw.js").catch((err) => {
+        console.debug("[SW] Service Worker registration skipped:", err);
+    });
+}
+
+async function resolveMapStyleOrigin() {
+    mapStyleOrigin = "";
+    if (!API_BASE) return;
+    try {
+        const resp = await fetch("/map-styles/dark.json", { method: "HEAD" });
+        if (resp.ok) {
+            mapStyleOrigin = "";
+            return;
+        }
+    } catch (_) {
+        // Fallback below when serving static frontend without nginx proxy (e.g. ./start.sh)
+    }
+    mapStyleOrigin = API_BASE;
+}
+
+function getMapStyleUrl(theme = currentMapTheme) {
+    const safeTheme = VALID_MAP_THEMES.has(theme) ? theme : "dark";
+    return `${mapStyleOrigin}/map-styles/${safeTheme}.json`;
+}
+
+function toLatLng(val) {
+    if (!val) return null;
+    if (Array.isArray(val) && val.length >= 2) {
+        return { lat: Number(val[0]), lng: Number(val[1]) };
+    }
+    if (typeof val === "object") {
+        const lat = Number(val.lat);
+        const lng = Number(val.lng ?? val.lon);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            return { lat, lng };
+        }
+    }
+    return null;
+}
+
+function toLngLat(val) {
+    const ll = toLatLng(val);
+    return ll ? [ll.lng, ll.lat] : [BOULDER_CO[1], BOULDER_CO[0]];
+}
+
+function getMarkerLatLng(marker) {
+    if (!marker) return null;
+    const ll = marker.getLngLat();
+    return { lat: ll.lat, lng: ll.lng };
+}
+
+function removeMapMarker(marker) {
+    if (marker && typeof marker.remove === "function") {
+        marker.remove();
+    }
+}
+
+function latLngCoordsToGeoJson(coords) {
+    return (coords || [])
+        .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+        .map((pt) => [Number(pt[1]), Number(pt[0])]);
+}
+
+function createBoundsFromLatLngs(points) {
+    const bounds = new maplibregl.LngLatBounds();
+    let count = 0;
+    for (const pt of points || []) {
+        const ll = toLatLng(pt);
+        if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng)) {
+            bounds.extend([ll.lng, ll.lat]);
+            count += 1;
+        }
+    }
+    return count > 0 ? bounds : null;
+}
+
+function fitMapToLatLngs(targetMap, points, options = {}) {
+    if (!targetMap) return;
+    const bounds = createBoundsFromLatLngs(points);
+    if (!bounds) return;
+    const sw = bounds.getSouthWest();
+    const ne = bounds.getNorthEast();
+    if (Math.abs(ne.lat - sw.lat) < 1e-6 && Math.abs(ne.lng - sw.lng) < 1e-6) {
+        targetMap.easeTo({
+            center: [sw.lng, sw.lat],
+            zoom: options.maxZoom || 15,
+            duration: options.animate === false ? 0 : (options.duration ?? 500)
+        });
+        return;
+    }
+    targetMap.fitBounds(bounds, options);
+}
 
 // Load dynamic presets and weight metadata from backend configuration API
 async function loadBackendConfig() {
@@ -450,23 +576,440 @@ function fallbackLocalRendering() {
     loadRouteTuningProfiles();
 }
 
-// Initialize Leaflet Map
-function initMap() {
-    map = L.map("map").setView(BOULDER_CO, ZOOM_LEVEL);
-
-    // CARTO Dark Matter raster tiles require a public basemap API key.
-    L.tileLayer("https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=cb1_5e46_1_a40797ad64ea05136624f44e", {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-        maxZoom: 20
-    }).addTo(map);
-
-    // Map Click Listener
-    map.on("click", onMapClick);
+function escapeHtml(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
 }
 
-// Map Click Handler: Set Start / Destination
+function getThemeCasingColor() {
+    return currentMapTheme === "daylight" ? "#ffffff" : "#070b12";
+}
+
+function ensureDynamicOverlayLayers() {
+    if (!map || !map.getStyle()) return;
+
+    const addOrUpdateSource = (id, data) => {
+        const existing = map.getSource(id);
+        if (existing) {
+            existing.setData(data);
+        } else {
+            map.addSource(id, { type: "geojson", data });
+        }
+    };
+
+    addOrUpdateSource("active-route-casing", dynamicOverlayData.routeCasing);
+    addOrUpdateSource("active-route-segments", dynamicOverlayData.routeSegments);
+    addOrUpdateSource("active-route-crossings", dynamicOverlayData.routeCrossings);
+    addOrUpdateSource("active-route-hover", dynamicOverlayData.routeHover);
+    addOrUpdateSource("waypoints-source", dynamicOverlayData.waypoints);
+    addOrUpdateSource("history-route-line", dynamicOverlayData.historyLine);
+    addOrUpdateSource("history-route-point", dynamicOverlayData.historyPoint);
+    addOrUpdateSource("inspect-highlight", dynamicOverlayData.inspectHighlight);
+
+    const planVisibility = mapNonPlanMode ? "none" : "visible";
+
+    if (!map.getLayer("active-route-casing-layer")) {
+        map.addLayer({
+            id: "active-route-casing-layer",
+            type: "line",
+            source: "active-route-casing",
+            layout: { "line-cap": "round", "line-join": "round", visibility: planVisibility },
+            paint: {
+                "line-color": getThemeCasingColor(),
+                "line-width": 10.5,
+                "line-opacity": 0.85
+            }
+        });
+    } else {
+        map.setPaintProperty("active-route-casing-layer", "line-color", getThemeCasingColor());
+    }
+
+    if (!map.getLayer("active-route-segments-layer")) {
+        map.addLayer({
+            id: "active-route-segments-layer",
+            type: "line",
+            source: "active-route-segments",
+            layout: { "line-cap": "round", "line-join": "round", visibility: planVisibility },
+            paint: {
+                "line-color": ["coalesce", ["get", "color"], "#64ffda"],
+                "line-width": 6.5,
+                "line-opacity": 0.96
+            }
+        });
+    }
+
+    if (!map.getLayer("active-route-crossings-layer")) {
+        map.addLayer({
+            id: "active-route-crossings-layer",
+            type: "line",
+            source: "active-route-crossings",
+            layout: { "line-cap": "round", "line-join": "round", visibility: planVisibility },
+            paint: {
+                "line-color": ["coalesce", ["get", "color"], "#ff9100"],
+                "line-width": 6.5,
+                "line-opacity": 0.96,
+                "line-dasharray": [1.5, 1.5]
+            }
+        });
+    }
+
+    if (!map.getLayer("active-route-hover-layer")) {
+        map.addLayer({
+            id: "active-route-hover-layer",
+            type: "line",
+            source: "active-route-hover",
+            layout: { "line-cap": "round", "line-join": "round", visibility: planVisibility },
+            paint: {
+                "line-color": ["coalesce", ["get", "color"], "#64ffda"],
+                "line-width": 9.0,
+                "line-opacity": 1.0
+            }
+        });
+    }
+
+    if (!map.getLayer("history-route-line-layer")) {
+        map.addLayer({
+            id: "history-route-line-layer",
+            type: "line",
+            source: "history-route-line",
+            layout: { "line-cap": "round", "line-join": "round", visibility: planVisibility },
+            paint: {
+                "line-color": "#f97316",
+                "line-width": 5,
+                "line-opacity": 0.92
+            }
+        });
+    }
+
+    if (!map.getLayer("history-route-point-layer")) {
+        map.addLayer({
+            id: "history-route-point-layer",
+            type: "circle",
+            source: "history-route-point",
+            layout: { visibility: planVisibility },
+            paint: {
+                "circle-radius": 6,
+                "circle-color": "#f97316",
+                "circle-stroke-color": "#ffffff",
+                "circle-stroke-width": 2
+            }
+        });
+    }
+
+    if (!map.getLayer("waypoints-circle-layer")) {
+        map.addLayer({
+            id: "waypoints-circle-layer",
+            type: "circle",
+            source: "waypoints-source",
+            layout: { visibility: planVisibility },
+            paint: {
+                "circle-radius": 6,
+                "circle-color": "#ffb300",
+                "circle-opacity": 0.75,
+                "circle-stroke-color": "#ffffff",
+                "circle-stroke-width": 2
+            }
+        });
+    }
+
+    if (!map.getLayer("inspect-highlight-layer")) {
+        map.addLayer({
+            id: "inspect-highlight-layer",
+            type: "line",
+            source: "inspect-highlight",
+            layout: { "line-cap": "round", "line-join": "round", visibility: planVisibility },
+            paint: {
+                "line-color": "#ff9100",
+                "line-width": 8,
+                "line-opacity": 0.92,
+                "line-dasharray": [1.5, 1.5]
+            }
+        });
+    }
+}
+
+function updateDynamicOverlaySource(key, sourceId, featureCollection) {
+    dynamicOverlayData[key] = featureCollection || EMPTY_FEATURE_COLLECTION;
+    if (!map || !map.getStyle()) return;
+    const src = map.getSource(sourceId);
+    if (src) {
+        src.setData(dynamicOverlayData[key]);
+    } else if (map.isStyleLoaded()) {
+        ensureDynamicOverlayLayers();
+    }
+}
+
+function syncOfficialBikeRoutesVisibility() {
+    if (!map || !map.getStyle()) return;
+    const visible = getOfficialRoutesPreference();
+    const visibility = visible ? "visible" : "none";
+    for (const layerId of OFFICIAL_BIKE_ROUTE_LAYER_IDS) {
+        if (map.getLayer(layerId)) {
+            map.setLayoutProperty(layerId, "visibility", visibility);
+        }
+    }
+}
+
+function syncPlanOverlayLayerVisibility() {
+    if (!map || !map.getStyle()) return;
+    const visibility = mapNonPlanMode ? "none" : "visible";
+    for (const layerId of PLAN_OVERLAY_LAYER_IDS) {
+        if (map.getLayer(layerId)) {
+            map.setLayoutProperty(layerId, "visibility", visibility);
+        }
+    }
+}
+
+function syncMapThemeUI() {
+    const mapContainer = map?.getContainer?.() || document.getElementById("map");
+    if (mapContainer) {
+        mapContainer.classList.toggle("map-theme-daylight", currentMapTheme === "daylight");
+    }
+    document.querySelectorAll(".map-theme-btn[data-map-theme]").forEach((btn) => {
+        const active = btn.dataset.mapTheme === currentMapTheme;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    const floatingBtn = document.getElementById("btn-toggle-map-theme");
+    if (floatingBtn) {
+        const isDark = currentMapTheme === "dark";
+        floatingBtn.innerHTML = isDark
+            ? '<i class="fa-solid fa-sun"></i>'
+            : '<i class="fa-solid fa-moon"></i>';
+        floatingBtn.title = isDark ? "Switch to Daylight map" : "Switch to Dark map";
+    }
+}
+
+function setMapTheme(themeId) {
+    const nextTheme = VALID_MAP_THEMES.has(themeId) ? themeId : "dark";
+    const changed = nextTheme !== currentMapTheme;
+    currentMapTheme = nextTheme;
+    localStorage.setItem(MAP_THEME_KEY, currentMapTheme);
+    syncMapThemeUI();
+    if (changed && map) {
+        map.setStyle(getMapStyleUrl(currentMapTheme));
+    }
+}
+
+function initMapThemeControls() {
+    syncMapThemeUI();
+    document.querySelectorAll(".map-theme-btn[data-map-theme]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            setMapTheme(btn.dataset.mapTheme);
+        });
+    });
+    const floatingBtn = document.getElementById("btn-toggle-map-theme");
+    if (floatingBtn) {
+        floatingBtn.addEventListener("click", () => {
+            setMapTheme(currentMapTheme === "dark" ? "daylight" : "dark");
+        });
+    }
+}
+
+function formatBikeRouteTooltipHtml(props) {
+    const rawName = (props?.name || "Official Bike Route").trim();
+    const rawType = (props?.FACILITYTYPE || props?.route_category || "Bike Route")
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+    return `<strong>${escapeHtml(rawName)}</strong><br>Designation: ${escapeHtml(rawType)}`;
+}
+
+function getInteractiveQueryLayers(candidates) {
+    if (!map || !map.getStyle()) return [];
+    return candidates.filter((id) => {
+        if (!map.getLayer(id)) return false;
+        const vis = map.getLayoutProperty(id, "visibility");
+        return vis !== "none";
+    });
+}
+
+function clearHoverFeedback() {
+    if (activeHoverPopup) {
+        activeHoverPopup.remove();
+        activeHoverPopup = null;
+    }
+    if (hoveredRouteFeatureId !== null) {
+        hoveredRouteFeatureId = null;
+        updateDynamicOverlaySource("routeHover", "active-route-hover", EMPTY_FEATURE_COLLECTION);
+    }
+    if (map?.getCanvas?.()) {
+        map.getCanvas().style.cursor = "";
+    }
+}
+
+function handleMapMouseMove(e) {
+    if (!map || !map.isStyleLoaded() || mapNonPlanMode) return;
+    if (typeof Navigation !== "undefined" && document.getElementById("nav-overlay")?.classList.contains("visible")) {
+        clearHoverFeedback();
+        return;
+    }
+
+    const queryBox = [
+        [e.point.x - 5, e.point.y - 5],
+        [e.point.x + 5, e.point.y + 5]
+    ];
+
+    // 1. Check active route segments / crossings first
+    const routeLayers = getInteractiveQueryLayers([
+        "active-route-segments-layer",
+        "active-route-crossings-layer"
+    ]);
+    if (routeLayers.length > 0) {
+        const routeHits = map.queryRenderedFeatures(queryBox, { layers: routeLayers });
+        if (routeHits.length > 0) {
+            const hit = routeHits[0];
+            const props = hit.properties || {};
+            map.getCanvas().style.cursor = "pointer";
+            if (props.featureId !== hoveredRouteFeatureId) {
+                hoveredRouteFeatureId = props.featureId;
+                updateDynamicOverlaySource("routeHover", "active-route-hover", {
+                    type: "FeatureCollection",
+                    features: [{
+                        type: "Feature",
+                        geometry: hit.geometry,
+                        properties: { color: props.color || "#64ffda" }
+                    }]
+                });
+            }
+            if (!activeHoverPopup) {
+                activeHoverPopup = new maplibregl.Popup({
+                    closeButton: false,
+                    closeOnClick: false,
+                    offset: 12
+                });
+            }
+            activeHoverPopup
+                .setLngLat(e.lngLat)
+                .setHTML(props.tooltipHtml || `<strong>${escapeHtml(props.name || "Route Segment")}</strong>`)
+                .addTo(map);
+            return;
+        }
+    }
+
+    // 2. Check waypoints
+    const wpLayers = getInteractiveQueryLayers(["waypoints-circle-layer"]);
+    if (wpLayers.length > 0) {
+        const wpHits = map.queryRenderedFeatures(queryBox, { layers: wpLayers });
+        if (wpHits.length > 0) {
+            const props = wpHits[0].properties || {};
+            map.getCanvas().style.cursor = "pointer";
+            if (hoveredRouteFeatureId !== null) {
+                hoveredRouteFeatureId = null;
+                updateDynamicOverlaySource("routeHover", "active-route-hover", EMPTY_FEATURE_COLLECTION);
+            }
+            if (!activeHoverPopup) {
+                activeHoverPopup = new maplibregl.Popup({
+                    closeButton: false,
+                    closeOnClick: false,
+                    offset: 10
+                });
+            }
+            activeHoverPopup
+                .setLngLat(e.lngLat)
+                .setHTML(escapeHtml(props.label || "Waypoint"))
+                .addTo(map);
+            return;
+        }
+    }
+
+    // 3. Check official bike-routes vector tile layers
+    const bikeLayers = getInteractiveQueryLayers(OFFICIAL_BIKE_ROUTE_LAYER_IDS);
+    if (bikeLayers.length > 0) {
+        const bikeHits = map.queryRenderedFeatures(queryBox, { layers: bikeLayers });
+        if (bikeHits.length > 0) {
+            const hit = bikeHits[0];
+            map.getCanvas().style.cursor = "pointer";
+            if (hoveredRouteFeatureId !== null) {
+                hoveredRouteFeatureId = null;
+                updateDynamicOverlaySource("routeHover", "active-route-hover", EMPTY_FEATURE_COLLECTION);
+            }
+            if (!activeHoverPopup) {
+                activeHoverPopup = new maplibregl.Popup({
+                    closeButton: false,
+                    closeOnClick: false,
+                    offset: 12
+                });
+            }
+            activeHoverPopup
+                .setLngLat(e.lngLat)
+                .setHTML(formatBikeRouteTooltipHtml(hit.properties))
+                .addTo(map);
+            return;
+        }
+    }
+
+    clearHoverFeedback();
+}
+
+function showBikeRouteInspectPopup(lngLat, props) {
+    if (activeInfoPopup) {
+        activeInfoPopup.remove();
+        activeInfoPopup = null;
+    }
+    const latlng = { lat: lngLat.lat, lng: lngLat.lng };
+    const popupEl = document.createElement("div");
+    popupEl.innerHTML = `
+        <div>${formatBikeRouteTooltipHtml(props)}</div>
+        <div class="bike-route-popup-actions">
+            <button type="button" class="bike-route-popup-btn" data-action="start">Set Start</button>
+            <button type="button" class="bike-route-popup-btn" data-action="end">Set Destination</button>
+        </div>
+    `;
+    popupEl.querySelector('[data-action="start"]')?.addEventListener("click", () => {
+        activeInfoPopup?.remove();
+        setRoutePoint("start", latlng, { popup: "Start Point" });
+    });
+    popupEl.querySelector('[data-action="end"]')?.addEventListener("click", () => {
+        activeInfoPopup?.remove();
+        setRoutePoint("end", latlng, { popup: "Destination" });
+    });
+
+    activeInfoPopup = new maplibregl.Popup({ closeOnClick: true, offset: 12 })
+        .setLngLat(lngLat)
+        .setDOMContent(popupEl)
+        .addTo(map);
+}
+
+// Initialize MapLibre GL JS Map
+function initMap() {
+    map = new maplibregl.Map({
+        container: "map",
+        style: getMapStyleUrl(currentMapTheme),
+        center: [BOULDER_CO[1], BOULDER_CO[0]],
+        zoom: ZOOM_LEVEL,
+        maxZoom: 20,
+        attributionControl: { compact: true }
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
+
+    const applyStyleLayers = () => {
+        ensureDynamicOverlayLayers();
+        syncOfficialBikeRoutesVisibility();
+        syncPlanOverlayLayerVisibility();
+    };
+
+    map.on("style.load", applyStyleLayers);
+    map.on("styledata", () => {
+        if (map.isStyleLoaded()) {
+            applyStyleLayers();
+        }
+    });
+
+    // Map Click & Hover Listeners
+    map.on("click", onMapClick);
+    map.on("mousemove", handleMapMouseMove);
+    map.on("mouseout", clearHoverFeedback);
+    syncMapThemeUI();
+}
+
+// Map Click Handler: Set Start / Destination or Inspect
 function onMapClick(e) {
-    const latlng = e.latlng;
+    const latlng = { lat: e.lngLat.lat, lng: e.lngLat.lng };
 
     // Inspector is only available in the isolated debug surface.
     if (debugModeEnabled && (inspectModeActive || (e.originalEvent && e.originalEvent.shiftKey))) {
@@ -484,6 +1027,24 @@ function onMapClick(e) {
         showToast(`${routeSelectionTarget === "start" ? "Start" : "Destination"} set from map.`);
         routeSelectionTarget = null;
         return;
+    }
+
+    // Touch tap or Alt+click on a visible official bike-route vector feature opens inspection popup
+    const isTouchTap = e.originalEvent && e.originalEvent.pointerType === "touch";
+    const isAltInspect = e.originalEvent && e.originalEvent.altKey;
+    if ((isTouchTap || isAltInspect) && map.isStyleLoaded()) {
+        const bikeLayers = getInteractiveQueryLayers(OFFICIAL_BIKE_ROUTE_LAYER_IDS);
+        if (bikeLayers.length > 0) {
+            const box = [
+                [e.point.x - 8, e.point.y - 8],
+                [e.point.x + 8, e.point.y + 8]
+            ];
+            const hits = map.queryRenderedFeatures(box, { layers: bikeLayers });
+            if (hits.length > 0) {
+                showBikeRouteInspectPopup(e.lngLat, hits[0].properties);
+                return;
+            }
+        }
     }
 
     if (!startMarker) {
@@ -535,15 +1096,17 @@ function switchAppSection(sectionName) {
     }
 
     syncMapPresentationForSection(target);
-    setTimeout(() => map?.invalidateSize(), 50);
+    setTimeout(() => map?.resize(), 50);
 }
 
 function syncMapPresentationForSection(sectionName) {
     const isPlanSurface = sectionName === "plan" || sectionName === "debug";
+    mapNonPlanMode = !isPlanSurface;
     const mapContainer = map?.getContainer?.();
     if (mapContainer) {
         mapContainer.classList.toggle("map-non-plan", !isPlanSurface);
     }
+    syncPlanOverlayLayerVisibility();
 
     if (!isPlanSurface && activePlanMapSource === "history") {
         clearHistoryMapLayers();
@@ -581,7 +1144,7 @@ function parseCoordinateInput(value) {
     const lat = Number(parts[0]);
     const lng = Number(parts[1]);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    return L.latLng(lat, lng);
+    return { lat, lng };
 }
 
 function updateRouteInput(target, latlng) {
@@ -784,16 +1347,36 @@ function fetchNearestPlaceDebounced(target, latlng) {
 
 function setupMarkerEvents(target, marker) {
     marker.on("drag", () => {
-        fetchNearestPlaceDebounced(target, marker.getLatLng());
+        fetchNearestPlaceDebounced(target, getMarkerLatLng(marker));
     });
     
     marker.on("dragend", () => {
         if (target === "end") {
             setCurrentRouteTitle();
         }
-        fetchNearestPlaceImmediately(target, marker.getLatLng());
+        fetchNearestPlaceImmediately(target, getMarkerLatLng(marker));
         calculateRoute();
     });
+}
+
+function createPinMarker(latlngLike, options = {}) {
+    const ll = toLatLng(latlngLike);
+    const element = options.icon || createCustomIcon(options.color || "red");
+    const marker = new maplibregl.Marker({
+        element,
+        anchor: "bottom",
+        draggable: Boolean(options.draggable)
+    }).setLngLat([ll.lng, ll.lat]);
+
+    if (options.popupHtml) {
+        const popup = new maplibregl.Popup({ offset: 36 }).setHTML(options.popupHtml);
+        marker.setPopup(popup);
+    }
+    marker.addTo(map);
+    if (options.openPopup && marker.getPopup()) {
+        marker.togglePopup();
+    }
+    return marker;
 }
 
 function setRoutePoint(target, latlngLike, options = {}) {
@@ -803,23 +1386,23 @@ function setRoutePoint(target, latlngLike, options = {}) {
     activePlanMapSource = "planner";
     document.querySelectorAll(".preset-item.active").forEach(preset => preset.classList.remove("active"));
 
-    const latlng = L.latLng(latlngLike);
+    const latlng = toLatLng(latlngLike);
     const isStart = target === "start";
-    const marker = L.marker(latlng, {
-        draggable: true,
-        icon: options.icon || createCustomIcon(isStart ? "green" : "red")
-    }).addTo(map);
-
     const popupTitle = options.popup || (isStart ? "Start Point" : "Destination");
-    marker.bindPopup(`<strong>${popupTitle}</strong><br>Drag to move`).openPopup();
+    const marker = createPinMarker(latlng, {
+        draggable: true,
+        icon: options.icon || createCustomIcon(isStart ? "green" : "red"),
+        popupHtml: `<strong>${popupTitle}</strong><br>Drag to move`,
+        openPopup: true
+    });
     setupMarkerEvents(target, marker);
 
     if (isStart) {
-        if (startMarker) map.removeLayer(startMarker);
+        removeMapMarker(startMarker);
         startMarker = marker;
         updatePlaygroundStartText(options.startLabel || "Custom Start");
     } else {
-        if (endMarker) map.removeLayer(endMarker);
+        removeMapMarker(endMarker);
         endMarker = marker;
         setCurrentRouteTitle(options.routeTitle || options.label);
     }
@@ -835,7 +1418,7 @@ function setRoutePoint(target, latlngLike, options = {}) {
     }
 }
 
-// Create customized SVG markers for premium UI
+// Create customized SVG marker element for MapLibre markers
 function createCustomIcon(color) {
     const colorMap = {
         green: "#00e676",
@@ -844,7 +1427,9 @@ function createCustomIcon(color) {
         home: "#64ffda"
     };
     const hexColor = colorMap[color] || colorMap.red;
-    const svgHtml = `
+    const el = document.createElement("div");
+    el.className = "custom-marker-icon";
+    el.innerHTML = `
         <svg width="30" height="42" viewBox="0 0 30 42" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M15 0C6.71573 0 0 6.71573 0 15C0 26.25 15 42 15 42C15 42 30 26.25 30 15C30 6.71573 23.2843 0 15 0ZM15 22C11.134 22 8 18.866 8 15C8 11.134 11.134 8 15 8C18.866 8 22 11.134 22 15C22 18.866 18.866 22 15 22Z" 
                   fill="${hexColor}" 
@@ -854,13 +1439,7 @@ function createCustomIcon(color) {
             <circle cx="15" cy="15" r="5" fill="#ffffff" />
         </svg>
     `;
-    return L.divIcon({
-        html: svgHtml,
-        iconSize: [30, 42],
-        iconAnchor: [15, 42],
-        popupAnchor: color === "green" ? [-30, -35] : [30, -35],
-        className: "custom-marker-icon"
-    });
+    return el;
 }
 
 // Initialize sliders to show values and trigger live routing recalculation
@@ -946,12 +1525,11 @@ function initEventListeners() {
         } else {
             panelToggle.classList.add("hidden");
         }
-        // Force Leaflet map resize layout update
+        // Force MapLibre map resize layout update
         setTimeout(() => {
-            map.invalidateSize();
-            if (routeSegments.length > 0) {
-                const group = new L.featureGroup(routeSegments);
-                map.fitBounds(group.getBounds(), getFitBoundsOptions());
+            map?.resize();
+            if (activeRouteBoundsPoints.length > 0) {
+                fitMapToLatLngs(map, activeRouteBoundsPoints, getFitBoundsOptions());
             }
         }, 300);
     }
@@ -1027,7 +1605,7 @@ function initEventListeners() {
     const clearStartBtn = document.getElementById("btn-clear-start");
     if (clearStartBtn) {
         clearStartBtn.addEventListener("click", () => {
-            if (startMarker) { map.removeLayer(startMarker); startMarker = null; }
+            if (startMarker) { removeMapMarker(startMarker); startMarker = null; }
             if (startInput) startInput.value = "";
             updateClearButton("start", false);
             hideAutocompleteSuggestions("start");
@@ -1041,7 +1619,7 @@ function initEventListeners() {
     const clearEndBtn = document.getElementById("btn-clear-end");
     if (clearEndBtn) {
         clearEndBtn.addEventListener("click", () => {
-            if (endMarker) { map.removeLayer(endMarker); endMarker = null; }
+            if (endMarker) { removeMapMarker(endMarker); endMarker = null; }
             if (endInput) endInput.value = "";
             updateClearButton("end", false);
             hideAutocompleteSuggestions("end");
@@ -1675,11 +2253,11 @@ async function syncPendingRouteTuningProfiles() {
 // Clear drawn routes and markers
 function clearRoute() {
     if (startMarker) {
-        map.removeLayer(startMarker);
+        removeMapMarker(startMarker);
         startMarker = null;
     }
     if (endMarker) {
-        map.removeLayer(endMarker);
+        removeMapMarker(endMarker);
         endMarker = null;
     }
     const startInput = document.getElementById("route-start-input");
@@ -1721,14 +2299,20 @@ function clearRoute() {
 }
 
 function clearWaypoints() {
-    waypointMarkers.forEach(marker => map.removeLayer(marker));
+    waypointMarkers.forEach(marker => removeMapMarker(marker));
     waypointMarkers = [];
     currentWaypoints = [];
+    updateDynamicOverlaySource("waypoints", "waypoints-source", EMPTY_FEATURE_COLLECTION);
 }
 
 function clearPolylines() {
-    routeSegments.forEach(seg => map.removeLayer(seg));
+    clearHoverFeedback();
     routeSegments = [];
+    activeRouteBoundsPoints = [];
+    updateDynamicOverlaySource("routeCasing", "active-route-casing", EMPTY_FEATURE_COLLECTION);
+    updateDynamicOverlaySource("routeSegments", "active-route-segments", EMPTY_FEATURE_COLLECTION);
+    updateDynamicOverlaySource("routeCrossings", "active-route-crossings", EMPTY_FEATURE_COLLECTION);
+    updateDynamicOverlaySource("routeHover", "active-route-hover", EMPTY_FEATURE_COLLECTION);
 }
 
 // Debounce helper to avoid flooding API requests on rapid slider movements
@@ -1742,8 +2326,8 @@ function debouncedCalculateRoute() {
 async function calculateRoute() {
     if (!startMarker || !endMarker) return;
 
-    const startLatLng = startMarker.getLatLng();
-    const endLatLng = endMarker.getLatLng();
+    const startLatLng = getMarkerLatLng(startMarker);
+    const endLatLng = getMarkerLatLng(endMarker);
     const weights = getWeightsFromSliders();
 
     const requestBody = {
@@ -1818,105 +2402,110 @@ async function calculateRoute() {
     }
 }
 
-// Draw route segments on the Leaflet map with type-specific color styling
+// Draw route segments on the MapLibre map with type-specific color styling
 function drawRoute(segments) {
     clearPolylines();
 
-    // Draw one continuous dark casing underneath the entire route first so
-    // segment joints stay seamless while popping clearly over official bike-route layers.
+    // Build one continuous casing underneath the entire route so segment joints stay seamless
     const casingCoords = [];
-    segments.forEach(segment => {
-        if (!Array.isArray(segment.coords)) return;
+    const boundsPoints = [];
+    const solidFeatures = [];
+    const crossingFeatures = [];
+
+    segments.forEach((segment, idx) => {
+        if (!Array.isArray(segment.coords) || segment.coords.length < 2) return;
+        const geoCoords = latLngCoordsToGeoJson(segment.coords);
+        if (geoCoords.length < 2) return;
+
         segment.coords.forEach(pt => {
+            boundsPoints.push(pt);
             const last = casingCoords[casingCoords.length - 1];
             if (!last || last[0] !== pt[0] || last[1] !== pt[1]) {
                 casingCoords.push(pt);
             }
         });
-    });
-    if (casingCoords.length >= 2) {
-        const casing = L.polyline(casingCoords, {
-            color: "#070b12",
-            weight: 10.5,
-            opacity: 0.85,
-            lineCap: "round",
-            lineJoin: "round",
-            interactive: false
-        }).addTo(map);
-        routeSegments.push(casing);
-    }
 
-    segments.forEach(segment => {
         const color = INFRA_COLORS[segment.type] || "#ffffff";
         const isCrossing = segment.type === "crossing_safe" || segment.type === "crossing_unsafe";
-        const polylineOptions = {
-            color: color,
-            weight: 6.5,
-            opacity: 0.96,
-            lineCap: "round",
-            lineJoin: "round",
-            className: "path-glow"
-        };
-        if (isCrossing) {
-            polylineOptions.dashArray = "8, 8";
-        }
-        const polyline = L.polyline(segment.coords, polylineOptions).addTo(map);
-
-        // Simple interactive tooltip for each segment
         const formattedType = segment.type.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
         const lengthMeters = segment.length.toFixed(0);
-        
+
         let stressBadge = "";
         if (segment.bikestress === "Low") {
             stressBadge = `<br><span style="color: #64ffda; font-weight: bold;"><i class="fa-solid fa-heart-circle-check"></i> Low Stress Overlay Match</span>`;
         } else if (segment.bikestress === "High") {
             stressBadge = `<br><span style="color: #e040fb; font-weight: bold;"><i class="fa-solid fa-circle-exclamation"></i> High Stress Overlay Match</span>`;
         }
-        
+
         let offstreetBadge = "";
         if (segment.offstreet_type === "Multi-Use Path") {
             offstreetBadge = `<br><span style="color: #00b0ff; font-weight: bold;"><i class="fa-solid fa-tree-city"></i> Off-Street Multi-Use Path</span>`;
         }
-        
+
         let restrictionBadge = "";
         if (segment.bicycles_allowed === "No") {
             restrictionBadge = `<br><span style="color: #ff1744; font-weight: bold;"><i class="fa-solid fa-ban"></i> Bicycles Forbidden!</span>`;
         } else if (segment.ebike_allowed === "No") {
             restrictionBadge = `<br><span style="color: #ff9100; font-weight: bold;"><i class="fa-solid fa-bolt-lightning"></i> E-Bikes Prohibited</span>`;
         }
-        
-        polyline.bindTooltip(`
-            <strong>${segment.name}</strong><br>
-            Type: ${formattedType}${stressBadge}${offstreetBadge}${restrictionBadge}<br>
+
+        const tooltipHtml = `
+            <strong>${escapeHtml(segment.name)}</strong><br>
+            Type: ${escapeHtml(formattedType)}${stressBadge}${offstreetBadge}${restrictionBadge}<br>
             Length: ${lengthMeters}m (Cost Mult: ${segment.multiplier.toFixed(1)}x)
-        `, {
-            sticky: true,
-            opacity: 0.9
-        });
+        `;
 
-        // Highlight segment on hover
-        polyline.on("mouseover", function() {
-            polyline.setStyle({
-                weight: 9,
-                opacity: 1.0
-            });
-        });
-        polyline.on("mouseout", function() {
-            polyline.setStyle({
-                weight: 6,
-                opacity: 0.85
-            });
-        });
+        const feature = {
+            type: "Feature",
+            geometry: {
+                type: "LineString",
+                coordinates: geoCoords
+            },
+            properties: {
+                featureId: `seg-${idx}`,
+                color,
+                name: segment.name || "Route Segment",
+                tooltipHtml
+            }
+        };
 
-        routeSegments.push(polyline);
+        if (isCrossing) {
+            crossingFeatures.push(feature);
+        } else {
+            solidFeatures.push(feature);
+        }
+        routeSegments.push(feature);
     });
 
-    // Automatically fit map bounds to the route
-    if (routeSegments.length > 0) {
-        const group = new L.featureGroup(routeSegments);
-        map.fitBounds(group.getBounds(), getFitBoundsOptions());
+    const casingGeoCoords = latLngCoordsToGeoJson(casingCoords);
+    updateDynamicOverlaySource(
+        "routeCasing",
+        "active-route-casing",
+        casingGeoCoords.length >= 2
+            ? {
+                type: "FeatureCollection",
+                features: [{
+                    type: "Feature",
+                    geometry: { type: "LineString", coordinates: casingGeoCoords },
+                    properties: {}
+                }]
+            }
+            : EMPTY_FEATURE_COLLECTION
+    );
+    updateDynamicOverlaySource("routeSegments", "active-route-segments", {
+        type: "FeatureCollection",
+        features: solidFeatures
+    });
+    updateDynamicOverlaySource("routeCrossings", "active-route-crossings", {
+        type: "FeatureCollection",
+        features: crossingFeatures
+    });
+
+    activeRouteBoundsPoints = boundsPoints;
+    if (boundsPoints.length > 0) {
+        fitMapToLatLngs(map, boundsPoints, getFitBoundsOptions());
     }
-    
+
     // Show crossing signals near the route path
     showCrossingsNearRoute(segments);
 }
@@ -1927,8 +2516,8 @@ async function loadPresetRoute(startCoords, endCoords, waypoints = [], routeType
     setCurrentRouteTitle(routeTitle);
 
     // Clear existing route markers and waypoints
-    if (startMarker) map.removeLayer(startMarker);
-    if (endMarker) map.removeLayer(endMarker);
+    if (startMarker) { removeMapMarker(startMarker); startMarker = null; }
+    if (endMarker) { removeMapMarker(endMarker); endMarker = null; }
     clearPolylines();
     clearWaypoints();
 
@@ -1943,19 +2532,19 @@ async function loadPresetRoute(startCoords, endCoords, waypoints = [], routeType
             drawOfficialGeoJSON(data, routeType);
             
             // Set Start marker statically (non-draggable)
-            startMarker = L.marker([40.030, -105.234], {
+            startMarker = createPinMarker([40.030, -105.234], {
                 draggable: false,
-                icon: createCustomIcon("green")
-            }).addTo(map);
-            startMarker.bindPopup("<strong>Valmont Bike Park</strong><br>Start of Official Tour");
+                icon: createCustomIcon("green"),
+                popupHtml: "<strong>Valmont Bike Park</strong><br>Start of Official Tour"
+            });
             updateRouteInputValue("start", "Valmont Bike Park");
             
             // Set Destination marker statically (non-draggable)
-            endMarker = L.marker([40.030, -105.234], {
+            endMarker = createPinMarker([40.030, -105.234], {
                 draggable: false,
-                icon: createCustomIcon("red")
-            }).addTo(map);
-            endMarker.bindPopup("<strong>Valmont Bike Park</strong><br>End of Official Tour");
+                icon: createCustomIcon("red"),
+                popupHtml: "<strong>Valmont Bike Park</strong><br>End of Official Tour"
+            });
             updateRouteInputValue("end", "Valmont Bike Park");
             
             // Render turn-by-turn directions
@@ -2000,42 +2589,38 @@ async function loadPresetRoute(startCoords, endCoords, waypoints = [], routeType
     lockWeights(false);
     currentWaypoints = waypoints;
 
-    const startLatLng = L.latLng(startCoords[0], startCoords[1]);
-    const endLatLng = L.latLng(endCoords[0], endCoords[1]);
+    const startLatLng = toLatLng(startCoords);
+    const endLatLng = toLatLng(endCoords);
 
     // Set Start
-    startMarker = L.marker(startLatLng, {
+    startMarker = createPinMarker(startLatLng, {
         draggable: true,
-        icon: createCustomIcon("green")
-    }).addTo(map);
-    startMarker.bindPopup("<strong>Start Point</strong><br>Drag to move");
+        icon: createCustomIcon("green"),
+        popupHtml: "<strong>Start Point</strong><br>Drag to move"
+    });
     setupMarkerEvents("start", startMarker);
     fetchNearestPlaceImmediately("start", startLatLng);
 
     // Set Destination
-    endMarker = L.marker(endLatLng, {
+    endMarker = createPinMarker(endLatLng, {
         draggable: true,
-        icon: createCustomIcon("red")
-    }).addTo(map);
-    endMarker.bindPopup("<strong>Destination</strong><br>Drag to move");
+        icon: createCustomIcon("red"),
+        popupHtml: "<strong>Destination</strong><br>Drag to move"
+    });
     setupMarkerEvents("end", endMarker);
     fetchNearestPlaceImmediately("end", endLatLng);
 
-    // Draw waypoints as small, semi-transparent circles
-    waypoints.forEach((wp, index) => {
-        const marker = L.circleMarker([wp[0], wp[1]], {
-            radius: 6,
-            fillColor: "#ffb300", // Amber highlight
-            color: "#ffffff",
-            weight: 2,
-            opacity: 0.9,
-            fillOpacity: 0.6
-        }).addTo(map);
-        marker.bindTooltip(`Waypoint ${index + 1}: ${wp[0].toFixed(3)}, ${wp[1].toFixed(3)}`, {
-            direction: "top",
-            offset: [0, -5]
-        });
-        waypointMarkers.push(marker);
+    // Draw waypoints as small, semi-transparent amber circles via MapLibre circle layer
+    const wpFeatures = waypoints.map((wp, index) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [Number(wp[1]), Number(wp[0])] },
+        properties: {
+            label: `Waypoint ${index + 1}: ${Number(wp[0]).toFixed(3)}, ${Number(wp[1]).toFixed(3)}`
+        }
+    }));
+    updateDynamicOverlaySource("waypoints", "waypoints-source", {
+        type: "FeatureCollection",
+        features: wpFeatures
     });
 
     // Render official turn-by-turn directions if applicable
@@ -2049,78 +2634,72 @@ function drawOfficialGeoJSON(data, routeType) {
     clearPolylines();
     const navSegments = [];
     const routeName = routeType === "b180" ? "Boulder Loops B-180" : "Boulder Loops B-360";
-    
-    const geojsonLayer = L.geoJSON(data, {
-        style: function (feature) {
-            return {
-                color: "#64ffda", // Neon teal accent highlight for official routes
-                weight: 6,
-                opacity: 0.85,
-                lineCap: "round",
-                lineJoin: "round",
-                className: "path-glow"
-            };
-        }
-    }).addTo(map);
+    const labelName = routeType === "b180" ? "B-180 Official Loop" : "B-360 Official Loop";
+    const tooltipHtml = `<strong>${labelName}</strong><br>Exact path from public GIS sources`;
 
-    geojsonLayer.eachLayer(layer => {
-        const name = routeType === "b180" ? "B-180 Official Loop" : "B-360 Official Loop";
-        layer.bindTooltip(`
-            <strong>${name}</strong><br>
-            Exact path from public GIS sources
-        `, {
-            sticky: true,
-            opacity: 0.9
-        });
+    const paths = collectGeoJsonLinePaths(data);
+    const boundsPoints = [];
+    const lineFeatures = [];
+    const casingFeatures = [];
 
-        // Highlight segment on hover
-        layer.on("mouseover", function() {
-            layer.setStyle({
-                weight: 9,
-                opacity: 1.0
-            });
+    paths.forEach((latLngLine, idx) => {
+        const geoCoords = latLngCoordsToGeoJson(latLngLine);
+        if (geoCoords.length < 2) return;
+        latLngLine.forEach(pt => boundsPoints.push(pt));
+        const feature = {
+            type: "Feature",
+            geometry: { type: "LineString", coordinates: geoCoords },
+            properties: {
+                featureId: `official-${idx}`,
+                color: "#64ffda",
+                name: labelName,
+                tooltipHtml
+            }
+        };
+        lineFeatures.push(feature);
+        casingFeatures.push({
+            type: "Feature",
+            geometry: { type: "LineString", coordinates: geoCoords },
+            properties: {}
         });
-        layer.on("mouseout", function() {
-            layer.setStyle({
-                weight: 6,
-                opacity: 0.85
-            });
-        });
-
-        routeSegments.push(layer);
-        appendOfficialLayerNavigationSegments(layer, navSegments, routeName);
+        routeSegments.push(feature);
+        appendOfficialLineNavigationSegments(latLngLine, navSegments, routeName);
     });
 
-    window.lastRouteSegments = navSegments;
+    updateDynamicOverlaySource("routeCasing", "active-route-casing", {
+        type: "FeatureCollection",
+        features: casingFeatures
+    });
+    updateDynamicOverlaySource("routeSegments", "active-route-segments", {
+        type: "FeatureCollection",
+        features: lineFeatures
+    });
+    updateDynamicOverlaySource("routeCrossings", "active-route-crossings", EMPTY_FEATURE_COLLECTION);
 
-    // Fit map bounds to the exact route
-    if (routeSegments.length > 0) {
-        const group = new L.featureGroup(routeSegments);
-        map.fitBounds(group.getBounds(), getFitBoundsOptions());
+    window.lastRouteSegments = navSegments;
+    activeRouteBoundsPoints = boundsPoints;
+
+    if (boundsPoints.length > 0) {
+        fitMapToLatLngs(map, boundsPoints, getFitBoundsOptions());
     }
 }
 
-function appendOfficialLayerNavigationSegments(layer, segments, name) {
-    const latLngs = layer.getLatLngs();
-    const lines = Array.isArray(latLngs[0]) ? latLngs : [latLngs];
-
-    lines.forEach(line => {
-        for (let i = 0; i < line.length - 1; i++) {
-            const from = line[i];
-            const to = line[i + 1];
-            segments.push({
-                coords: [[from.lat, from.lng], [to.lat, to.lng]],
-                type: "separated_path",
-                name,
-                length: getLatLngDistance(from.lat, from.lng, to.lat, to.lng),
-                multiplier: 1.0,
-                bikestress: "None",
-                offstreet_type: "official_loop",
-                bicycles_allowed: "Yes",
-                ebike_allowed: "Yes"
-            });
-        }
-    });
+function appendOfficialLineNavigationSegments(line, segments, name) {
+    for (let i = 0; i < line.length - 1; i++) {
+        const from = line[i];
+        const to = line[i + 1];
+        segments.push({
+            coords: [[from[0], from[1]], [to[0], to[1]]],
+            type: "separated_path",
+            name,
+            length: getLatLngDistance(from[0], from[1], to[0], to[1]),
+            multiplier: 1.0,
+            bikestress: "None",
+            offstreet_type: "official_loop",
+            bicycles_allowed: "Yes",
+            ebike_allowed: "Yes"
+        });
+    }
 }
 
 function lockWeights(lock) {
@@ -2373,11 +2952,11 @@ function switchRegion(regionId, { manual = false } = {}) {
     if (!unifiedRoutingEnabled) {
         // Clear map state when regions use isolated graphs
         if (startMarker) {
-            map.removeLayer(startMarker);
+            removeMapMarker(startMarker);
             startMarker = null;
         }
         if (endMarker) {
-            map.removeLayer(endMarker);
+            removeMapMarker(endMarker);
             endMarker = null;
         }
         const startInput = document.getElementById("route-start-input");
@@ -2391,21 +2970,10 @@ function switchRegion(regionId, { manual = false } = {}) {
         clearPolylines();
         const routeInfo = document.getElementById("route-info");
         if (routeInfo) routeInfo.classList.add("hidden");
-        
-        // Clear official routes cache
-        if (bikeRoutesLayer && map.hasLayer(bikeRoutesLayer)) {
-            map.removeLayer(bikeRoutesLayer);
-        }
-        bikeRoutesLayer = null;
-        cachedBikeRoutesGeoJSON = null;
-        cachedBikeRoutesDetail = null;
     }
 
     if (!unifiedRoutingEnabled || !unifiedResourcesLoaded) {
-        const officialRoutesToggle = document.getElementById("toggle-official-routes");
-        if (officialRoutesToggle && officialRoutesToggle.checked) {
-            showOfficialRoutes();
-        }
+        syncOfficialBikeRoutesVisibility();
         
         // Reset crossings
         loadCrossings(regionSwitchGeneration);
@@ -2425,8 +2993,12 @@ function switchRegion(regionId, { manual = false } = {}) {
     
     // Fit bounds to region bbox
     const bbox = regionsConfig[regionId].bbox; // [min_lat, min_lon, max_lat, max_lon]
-    const bounds = L.latLngBounds([bbox[0], bbox[1]], [bbox[2], bbox[3]]);
-    map.fitBounds(bounds);
+    if (map && Array.isArray(bbox) && bbox.length === 4) {
+        map.fitBounds(
+            [[bbox[1], bbox[0]], [bbox[3], bbox[2]]],
+            { padding: 24, duration: 500 }
+        );
+    }
     
     if (manual) sessionStorage.setItem("active_routing_region", regionId);
     console.log(`Switched active routing area to: ${regionId}`);
@@ -2538,26 +3110,26 @@ function updatePlaygroundStartText(text) {
     if (descEl) descEl.textContent = text;
 }
 
-// Show user GPS dot with pulsing animation on Leaflet map
+// Show user GPS dot with pulsing animation on MapLibre map
 function showUserGPSDot(lat, lon) {
     if (userGPSMarker) {
-        map.removeLayer(userGPSMarker);
+        removeMapMarker(userGPSMarker);
     }
-    const dotHtml = `
+    const dotEl = document.createElement("div");
+    dotEl.className = "nav-user-marker";
+    dotEl.style.pointerEvents = "none";
+    dotEl.style.zIndex = "9999";
+    dotEl.innerHTML = `
         <div class="nav-user-dot-outer">
             <div class="nav-user-dot-inner"></div>
         </div>
     `;
-    userGPSMarker = L.marker([lat, lon], {
-        icon: L.divIcon({
-            html: dotHtml,
-            iconSize: [24, 24],
-            iconAnchor: [12, 12],
-            className: 'nav-user-marker'
-        }),
-        zIndexOffset: 9999,
-        interactive: false
-    }).addTo(map);
+    userGPSMarker = new maplibregl.Marker({
+        element: dotEl,
+        anchor: "center"
+    })
+        .setLngLat([lon, lat])
+        .addTo(map);
 }
 
 // Dismiss welcome modal with a smooth fade-out transition
@@ -2616,20 +3188,20 @@ function autoLocateUser() {
                 const matchedRegion = getRegionForCoords(lat, lon);
                 if (matchedRegion) {
                     switchRegion(matchedRegion);
-                    map.setView([lat, lon], 15);
+                    map.easeTo({ center: [lon, lat], zoom: 15, duration: 500 });
                     
                     if (startMarker) {
-                        map.removeLayer(startMarker);
+                        removeMapMarker(startMarker);
                     }
                     
-                    startMarker = L.marker([lat, lon], {
+                    startMarker = createPinMarker([lat, lon], {
                         draggable: true,
-                        icon: createCustomIcon("green")
-                    }).addTo(map);
-                    
-                    startMarker.bindPopup("<strong>Start Point (Your Location)</strong><br>Drag to adjust starting position").openPopup();
+                        icon: createCustomIcon("green"),
+                        popupHtml: "<strong>Start Point (Your Location)</strong><br>Drag to adjust starting position",
+                        openPopup: true
+                    });
                     setupMarkerEvents("start", startMarker);
-                    fetchNearestPlaceImmediately("start", startMarker.getLatLng());
+                    fetchNearestPlaceImmediately("start", getMarkerLatLng(startMarker));
 
                     showUserGPSDot(lat, lon);
                     updatePlaygroundStartText("Current Location");
@@ -2686,20 +3258,20 @@ function requestLocation() {
                 const matchedRegion = getRegionForCoords(lat, lon);
                 if (matchedRegion) {
                     switchRegion(matchedRegion);
-                    map.setView([lat, lon], 15);
+                    map.easeTo({ center: [lon, lat], zoom: 15, duration: 500 });
                     
                     if (startMarker) {
-                        map.removeLayer(startMarker);
+                        removeMapMarker(startMarker);
                     }
                     
-                    startMarker = L.marker([lat, lon], {
+                    startMarker = createPinMarker([lat, lon], {
                         draggable: true,
-                        icon: createCustomIcon("green")
-                    }).addTo(map);
-                    
-                    startMarker.bindPopup("<strong>Start Point (Your Location)</strong><br>Drag to adjust starting position").openPopup();
+                        icon: createCustomIcon("green"),
+                        popupHtml: "<strong>Start Point (Your Location)</strong><br>Drag to adjust starting position",
+                        openPopup: true
+                    });
                     setupMarkerEvents("start", startMarker);
-                    fetchNearestPlaceImmediately("start", startMarker.getLatLng());
+                    fetchNearestPlaceImmediately("start", getMarkerLatLng(startMarker));
 
                     showUserGPSDot(lat, lon);
                     updatePlaygroundStartText("Current Location");
@@ -2800,20 +3372,20 @@ function onDemandLocate(isRetry = false) {
                 const matchedRegion = getRegionForCoords(lat, lon);
                 if (matchedRegion) {
                     switchRegion(matchedRegion);
-                    map.setView([lat, lon], 15);
+                    map.easeTo({ center: [lon, lat], zoom: 15, duration: 500 });
                     
                     if (startMarker) {
-                        map.removeLayer(startMarker);
+                        removeMapMarker(startMarker);
                     }
                     
-                    startMarker = L.marker([lat, lon], {
+                    startMarker = createPinMarker([lat, lon], {
                         draggable: true,
-                        icon: createCustomIcon("green")
-                    }).addTo(map);
-                    
-                    startMarker.bindPopup("<strong>Start Point (Your Location)</strong><br>Drag to adjust starting position").openPopup();
+                        icon: createCustomIcon("green"),
+                        popupHtml: "<strong>Start Point (Your Location)</strong><br>Drag to adjust starting position",
+                        openPopup: true
+                    });
                     setupMarkerEvents("start", startMarker);
-                    fetchNearestPlaceImmediately("start", startMarker.getLatLng());
+                    fetchNearestPlaceImmediately("start", getMarkerLatLng(startMarker));
 
                     showUserGPSDot(lat, lon);
                     updatePlaygroundStartText("Current Location");
@@ -3013,7 +3585,7 @@ async function loadPlaygrounds(generation = regionSwitchGeneration) {
 
 // Clear any crossings currently rendered on the map
 function clearActiveCrossings() {
-    activeCrossingMarkers.forEach(marker => map.removeLayer(marker));
+    activeCrossingMarkers.forEach(marker => removeMapMarker(marker));
     activeCrossingMarkers = [];
 }
 
@@ -3064,10 +3636,6 @@ function showCrossingsNearRoute(segments) {
         }
         
         if (isNear) {
-            const marker = L.marker([c.lat, c.lon], {
-                icon: createCrossingIcon(c.crossing_type)
-            }).addTo(map);
-            
             let tagsHtml = "";
             if (c.tags) {
                 tagsHtml = `<div class="popup-tags">` + 
@@ -3076,8 +3644,8 @@ function showCrossingsNearRoute(segments) {
                         .join(" ") + 
                     `</div>`;
             }
-            
-            marker.bindPopup(`
+
+            const popup = new maplibregl.Popup({ offset: 18 }).setHTML(`
                 <div class="crossing-popup">
                     <h3>${c.description}</h3>
                     <p><strong>OSM ID:</strong> ${c.id}</p>
@@ -3085,6 +3653,13 @@ function showCrossingsNearRoute(segments) {
                     ${tagsHtml}
                 </div>
             `);
+            const marker = new maplibregl.Marker({
+                element: createCrossingIcon(c.crossing_type),
+                anchor: "center"
+            })
+                .setLngLat([c.lon, c.lat])
+                .setPopup(popup)
+                .addTo(map);
             
             activeCrossingMarkers.push(marker);
         }
@@ -3104,18 +3679,14 @@ function createCrossingIcon(type) {
         color = "#ff1744"; // Red/Coral warning
     }
     
-    const html = `
+    const el = document.createElement("div");
+    el.className = "crossing-marker-icon";
+    el.innerHTML = `
         <div class="crossing-icon-wrapper" style="background-color: ${color};">
             <i class="fa-solid ${iconClass} crossing-fa-icon"></i>
         </div>
     `;
-    
-    return L.divIcon({
-        html: html,
-        iconSize: [26, 26],
-        iconAnchor: [13, 13],
-        className: "crossing-marker-icon"
-    });
+    return el;
 }
 
 // Toggle logic for the official bike routes layer
@@ -3155,130 +3726,25 @@ async function applyOfficialRoutesPreference(isChecked, options = {}) {
     }
 }
 
-// Fetch and draw official bike routes
+// Instant vector-tile layer visibility toggle for official bike routes
 async function showOfficialRoutes() {
-    const requestedDetail = debugModeEnabled ? "full" : "display";
-
-    if (bikeRoutesLayer && cachedBikeRoutesDetail === requestedDetail) {
-        map.addLayer(bikeRoutesLayer);
-        return true;
-    }
-
-    if (cachedBikeRoutesDetail !== requestedDetail) {
-        if (bikeRoutesLayer && map.hasLayer(bikeRoutesLayer)) {
-            map.removeLayer(bikeRoutesLayer);
-        }
-        bikeRoutesLayer = null;
-        cachedBikeRoutesGeoJSON = null;
-    }
-    
-    // If not cached, fetch from API
-    if (!cachedBikeRoutesGeoJSON) {
-        const generation = regionSwitchGeneration;
-        const regionId = activeRegionId;
-        try {
-            const params = new URLSearchParams({ region: regionId });
-            if (requestedDetail === "full") {
-                params.set("detail", "full");
-            }
-            console.log(`Fetching official bike routes GeoJSON (${requestedDetail})...`);
-            const response = await fetch(`${API_BASE}/api/bike-routes?${params.toString()}`);
-            const geojson = await response.json();
-            if (generation !== regionSwitchGeneration || regionId !== activeRegionId) return false;
-            cachedBikeRoutesGeoJSON = geojson;
-            cachedBikeRoutesDetail = requestedDetail;
-        } catch (err) {
-            console.error("Failed to fetch official bike routes:", err);
-            alert("Failed to load official bike routes layer from backend.");
-            // Reset toggle
-            const toggle = document.getElementById("toggle-official-routes");
-            if (toggle) toggle.checked = false;
-            const legend = document.getElementById("layer-legend-routes");
-            if (legend) legend.classList.add("hidden");
-            return false;
+    if (!map || !map.getStyle()) return true;
+    for (const layerId of OFFICIAL_BIKE_ROUTE_LAYER_IDS) {
+        if (map.getLayer(layerId)) {
+            map.setLayoutProperty(layerId, "visibility", "visible");
         }
     }
-    
-    // Place official bike routes in a dedicated pane strictly below the active route overlayPane (z-index 400)
-    // and render via Canvas in normal mode so large Front Range GIS layers stay fast and never steal clicks.
-    if (!map.getPane("bikeRoutesPane")) {
-        const pane = map.createPane("bikeRoutesPane");
-        pane.style.zIndex = 350;
-        pane.style.pointerEvents = "none";
-    }
-    if (!bikeRoutesCanvasRenderer) {
-        bikeRoutesCanvasRenderer = L.canvas({ pane: "bikeRoutesPane", padding: 0.5 });
-    }
-    const isFullDetail = requestedDetail === "full";
-
-    // Draw GeoJSON layer
-    bikeRoutesLayer = L.geoJSON(cachedBikeRoutesGeoJSON, {
-        pane: isFullDetail ? "overlayPane" : "bikeRoutesPane",
-        renderer: isFullDetail ? undefined : bikeRoutesCanvasRenderer,
-        interactive: isFullDetail,
-        style: function (feature) {
-            const props = feature.properties || {};
-            const routeCategory = props.route_category;
-            const type = props.FACILITYTYPE;
-            const styleKey = routeCategory || type;
-            const color = OFFICIAL_ROUTE_COLORS[styleKey] || "#94a3b8";
-            const weight = OFFICIAL_ROUTE_CATEGORY_WEIGHTS[routeCategory]
-                || ((type === "Multi-Use Path" || type === "Bike Park Path" || type === "Soft Surface Trail") ? 3.0 : 2.4);
-            
-            return {
-                color: color,
-                weight: weight,
-                opacity: 0.55,
-                lineCap: "round",
-                lineJoin: "round",
-                className: "official-bike-route-path"
-            };
-        },
-        onEachFeature: function (feature, layer) {
-            if (!isFullDetail) return;
-            const props = feature.properties || {};
-            const routeCategory = props.route_category;
-            const type = props.FACILITYTYPE;
-            const baseWeight = OFFICIAL_ROUTE_CATEGORY_WEIGHTS[routeCategory]
-                || ((type === "Multi-Use Path" || type === "Bike Park Path" || type === "Soft Surface Trail") ? 3.0 : 2.4);
-
-            if (props.FACILITYTYPE) {
-                const cleanType = props.FACILITYTYPE.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-                layer.bindTooltip(`
-                    <strong>${props.name || "Official Bike Route"}</strong><br>
-                    Designation: ${cleanType}
-                `, {
-                    sticky: true,
-                    opacity: 0.9
-                });
-            }
-            
-            // Hover effect (debug full-detail mode only)
-            layer.on("mouseover", function () {
-                layer.setStyle({
-                    weight: baseWeight + 2,
-                    opacity: 0.9
-                });
-            });
-            
-            layer.on("mouseout", function () {
-                layer.setStyle({
-                    weight: baseWeight,
-                    opacity: 0.55
-                });
-            });
-        }
-    });
-    
-    // Add to map
-    bikeRoutesLayer.addTo(map);
     return true;
 }
 
-// Remove official bike routes from map
+// Hide official bike routes vector layers
 function hideOfficialRoutes() {
-    if (bikeRoutesLayer && map.hasLayer(bikeRoutesLayer)) {
-        map.removeLayer(bikeRoutesLayer);
+    clearHoverFeedback();
+    if (!map || !map.getStyle()) return;
+    for (const layerId of OFFICIAL_BIKE_ROUTE_LAYER_IDS) {
+        if (map.getLayer(layerId)) {
+            map.setLayoutProperty(layerId, "visibility", "none");
+        }
     }
 }
 
@@ -3370,18 +3836,24 @@ async function inspectEdge(latlng) {
         
         const edge = await response.json();
         
-        // 1. Draw glowing highlight polyline over the clicked edge segment
+        // 1. Draw glowing highlight line over the clicked edge segment
         clearInspectHighlight();
-        
-        inspectHighlightLayer = L.polyline(edge.coords, {
-            color: "#ff9100", // Bright amber neon
-            weight: 8,
-            opacity: 0.9,
-            dashArray: "6, 6",
-            className: "path-glow",
-            lineCap: "round",
-            lineJoin: "round"
-        }).addTo(map);
+        const highlightCoords = latLngCoordsToGeoJson(edge.coords);
+        inspectHighlightCoords = highlightCoords;
+        updateDynamicOverlaySource(
+            "inspectHighlight",
+            "inspect-highlight",
+            highlightCoords.length >= 2
+                ? {
+                    type: "FeatureCollection",
+                    features: [{
+                        type: "Feature",
+                        geometry: { type: "LineString", coordinates: highlightCoords },
+                        properties: {}
+                    }]
+                }
+                : EMPTY_FEATURE_COLLECTION
+        );
         
         // 2. Format popup content
         const formattedType = edge.type.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
@@ -3445,9 +3917,13 @@ async function inspectEdge(latlng) {
         tagsHtml += `</div>`;
         
         // 3. Open Popup
-        L.popup()
-            .setLatLng(latlng)
-            .setContent(`
+        if (activeInfoPopup) {
+            activeInfoPopup.remove();
+            activeInfoPopup = null;
+        }
+        activeInfoPopup = new maplibregl.Popup({ maxWidth: "340px" })
+            .setLngLat([latlng.lng, latlng.lat])
+            .setHTML(`
                 <div class="crossing-popup" style="min-width: 250px;">
                     <h3 style="margin-bottom: 4px; color: #ffb300;"><i class="fa-solid fa-magnifying-glass-location"></i> Inspect Edge</h3>
                     <p style="margin-bottom: 8px; font-size: 12px; font-weight: bold; color: #fff;">${edge.name}</p>
@@ -3468,7 +3944,7 @@ async function inspectEdge(latlng) {
                     ${tagsHtml}
                 </div>
             `)
-            .openOn(map);
+            .addTo(map);
             
     } catch (err) {
         console.error("Inspector failed:", err);
@@ -3478,17 +3954,15 @@ async function inspectEdge(latlng) {
 
 // Clear the inspector highlight layer
 function clearInspectHighlight() {
-    if (inspectHighlightLayer) {
-        map.removeLayer(inspectHighlightLayer);
-        inspectHighlightLayer = null;
-    }
+    inspectHighlightCoords = null;
+    updateDynamicOverlaySource("inspectHighlight", "inspect-highlight", EMPTY_FEATURE_COLLECTION);
 }
 
-// Get dynamic padding options for fitBounds depending on screen size and side panel state
+// Get dynamic padding options for MapLibre fitBounds depending on screen size and side panel state
 function getFitBoundsOptions() {
     const options = {
-        animate: true,
-        duration: 0.5
+        duration: 500,
+        maxZoom: 16
     };
     
     const controlPanel = document.getElementById("control-panel");
@@ -3497,19 +3971,13 @@ function getFitBoundsOptions() {
     
     if (isPanelOpen) {
         if (isMobile) {
-            // On mobile, the panel is at the bottom (max-height 60vh, height auto)
             const panelHeight = controlPanel.offsetHeight || 0;
-            options.paddingBottomRight = [15, panelHeight + 15];
-            options.paddingTopLeft = [15, 15];
+            options.padding = { top: 20, right: 20, bottom: panelHeight + 20, left: 20 };
         } else {
-            // On laptop/desktop, the panel is on the left (width 380px + 20px offset + gap)
-            // Left padding 430px leaves a beautiful view area on the right
-            options.paddingTopLeft = [430, 30];
-            options.paddingBottomRight = [30, 30];
+            options.padding = { top: 30, right: 30, bottom: 30, left: 430 };
         }
     } else {
-        // If panel is closed/collapsed, use standard uniform padding
-        options.padding = [40, 40];
+        options.padding = { top: 40, right: 40, bottom: 40, left: 40 };
     }
     
     return options;
@@ -4082,17 +4550,19 @@ async function loadHomeLocation() {
 }
 
 function setPendingHomePin(latlng) {
-    pendingHomeLatLng = latlng;
+    const ll = toLatLng(latlng);
+    pendingHomeLatLng = ll;
     if (pendingHomeMarker) {
-        pendingHomeMarker.setLatLng(latlng);
+        pendingHomeMarker.setLngLat([ll.lng, ll.lat]);
     } else {
-        pendingHomeMarker = L.marker(latlng, {
+        pendingHomeMarker = createPinMarker(ll, {
             draggable: true,
-            icon: createCustomIcon("home")
-        }).addTo(map);
-        pendingHomeMarker.bindPopup("<strong>Home Location</strong><br>Drag to adjust").openPopup();
+            icon: createCustomIcon("home"),
+            popupHtml: "<strong>Home Location</strong><br>Drag to adjust",
+            openPopup: true
+        });
         pendingHomeMarker.on("dragend", () => {
-            pendingHomeLatLng = pendingHomeMarker.getLatLng();
+            pendingHomeLatLng = getMarkerLatLng(pendingHomeMarker);
             updateHomeEditorCoords();
         });
     }
@@ -4118,7 +4588,7 @@ function setControlPanelCollapsed(collapsed) {
     if (!controlPanel || !panelToggle) return;
     controlPanel.classList.toggle("collapsed", collapsed);
     panelToggle.classList.toggle("hidden", !collapsed);
-    setTimeout(() => map.invalidateSize(), 300);
+    setTimeout(() => map?.resize(), 300);
 }
 
 function openHomeSettingsView() {
@@ -4140,7 +4610,7 @@ async function startHomeSelectionMode() {
     clearRoute();
     removeHomeRouteMarker();
     if (pendingHomeMarker) {
-        map.removeLayer(pendingHomeMarker);
+        removeMapMarker(pendingHomeMarker);
         pendingHomeMarker = null;
     }
     pendingHomeLatLng = null;
@@ -4150,9 +4620,9 @@ async function startHomeSelectionMode() {
 
     try {
         const coords = await getCurrentPositionCoords();
-        pendingHomeLatLng = L.latLng(coords[0], coords[1]);
+        pendingHomeLatLng = { lat: coords[0], lng: coords[1] };
         setPendingHomePin(pendingHomeLatLng);
-        map.setView(pendingHomeLatLng, Math.max(map.getZoom(), 16));
+        map.easeTo({ center: [pendingHomeLatLng.lng, pendingHomeLatLng.lat], zoom: Math.max(map.getZoom(), 16), duration: 500 });
     } catch (error) {
         console.warn("[Home] Failed to seed home pin from current location:", error);
         updateHomeEditorCoords();
@@ -4169,7 +4639,7 @@ function stopHomeSelectionMode(removePendingMarker = true, returnToSettings = fa
     const editor = document.getElementById("home-map-editor");
     if (editor) editor.classList.add("hidden");
     if (removePendingMarker && pendingHomeMarker) {
-        map.removeLayer(pendingHomeMarker);
+        removeMapMarker(pendingHomeMarker);
         pendingHomeMarker = null;
     }
     updateHomeEditorCoords();
@@ -4247,7 +4717,7 @@ async function deleteHomeLocation() {
 
 function removeHomeRouteMarker() {
     if (homeRouteMarker) {
-        map.removeLayer(homeRouteMarker);
+        removeMapMarker(homeRouteMarker);
         homeRouteMarker = null;
     }
 }
@@ -5142,35 +5612,16 @@ async function renderHistoryMapPreview(route) {
         const detailRoute = await resolveHistoryRouteDetails(route);
         if (renderToken !== historyPreviewRenderToken || currentHistoryRoute?.id !== route.id) return;
 
-        historyPreviewMap = L.map(container, {
-            zoomControl: false,
+        historyPreviewMap = new maplibregl.Map({
+            container,
+            style: getMapStyleUrl(currentMapTheme),
+            interactive: false,
             attributionControl: false,
-            dragging: false,
-            touchZoom: false,
-            scrollWheelZoom: false,
-            doubleClickZoom: false,
-            boxZoom: false,
-            keyboard: false,
-            tap: false
+            center: [BOULDER_CO[1], BOULDER_CO[0]],
+            zoom: ZOOM_LEVEL
         });
-
-        L.tileLayer("https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=cb1_5e46_1_a40797ad64ea05136624f44e", {
-            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-            maxZoom: 20
-        }).addTo(historyPreviewMap);
 
         const paths = getHistoryPreviewPaths(detailRoute);
-        paths.forEach(path => {
-            historyPreviewLayers.push(L.polyline(path, {
-                color: "#64ffda",
-                weight: 5,
-                opacity: 0.95,
-                lineCap: "round",
-                lineJoin: "round",
-                interactive: false
-            }).addTo(historyPreviewMap));
-        });
-
         const recordedPath = (detailRoute.ticks || [])
             .slice()
             .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
@@ -5178,43 +5629,82 @@ async function renderHistoryMapPreview(route) {
             .map(tick => [Number(tick.lat), Number(tick.lon)]);
         const startLatLng = recordedPath[0];
         const endLatLng = recordedPath.at(-1);
+
+        const previewLineFeatures = paths
+            .map(path => latLngCoordsToGeoJson(path))
+            .filter(coords => coords.length >= 2)
+            .map(coords => ({
+                type: "Feature",
+                geometry: { type: "LineString", coordinates: coords },
+                properties: {}
+            }));
+
+        const previewPointFeatures = [];
         if (recordedPath.length === 1 && startLatLng.every(Number.isFinite)) {
-            historyPreviewLayers.push(L.circleMarker(startLatLng, {
-                radius: 6,
-                color: "#ffffff",
-                weight: 2,
-                fillColor: "#64ffda",
-                fillOpacity: 1,
-                interactive: false
-            }).addTo(historyPreviewMap));
+            previewPointFeatures.push({
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [startLatLng[1], startLatLng[0]] },
+                properties: { color: "#64ffda" }
+            });
         } else if (recordedPath.length >= 2 && startLatLng.every(Number.isFinite)) {
-            historyPreviewLayers.push(L.circleMarker(startLatLng, {
-                radius: 6,
-                color: "#ffffff",
-                weight: 2,
-                fillColor: "#00e676",
-                fillOpacity: 1,
-                interactive: false
-            }).addTo(historyPreviewMap));
+            previewPointFeatures.push({
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [startLatLng[1], startLatLng[0]] },
+                properties: { color: "#00e676" }
+            });
         }
         if (recordedPath.length >= 2 && endLatLng.every(Number.isFinite)) {
-            historyPreviewLayers.push(L.circleMarker(endLatLng, {
-                radius: 6,
-                color: "#ffffff",
-                weight: 2,
-                fillColor: "#ff1744",
-                fillOpacity: 1,
-                interactive: false
-            }).addTo(historyPreviewMap));
+            previewPointFeatures.push({
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [endLatLng[1], endLatLng[0]] },
+                properties: { color: "#ff1744" }
+            });
         }
 
         const boundsPoints = paths.flat().concat(recordedPath.filter(point => point.every(Number.isFinite)));
-        if (boundsPoints.length) {
-            historyPreviewMap.fitBounds(L.latLngBounds(boundsPoints), { padding: [20, 20], animate: false });
-        } else {
-            historyPreviewMap.setView(BOULDER_CO, ZOOM_LEVEL);
-        }
-        setTimeout(() => historyPreviewMap?.invalidateSize(), 50);
+
+        historyPreviewMap.on("style.load", () => {
+            if (!historyPreviewMap || renderToken !== historyPreviewRenderToken) return;
+            for (const lid of OFFICIAL_BIKE_ROUTE_LAYER_IDS) {
+                if (historyPreviewMap.getLayer(lid)) {
+                    historyPreviewMap.setLayoutProperty(lid, "visibility", "none");
+                }
+            }
+            historyPreviewMap.addSource("history-preview-lines", {
+                type: "geojson",
+                data: { type: "FeatureCollection", features: previewLineFeatures }
+            });
+            historyPreviewMap.addLayer({
+                id: "history-preview-lines-layer",
+                type: "line",
+                source: "history-preview-lines",
+                layout: { "line-cap": "round", "line-join": "round" },
+                paint: {
+                    "line-color": "#64ffda",
+                    "line-width": 4.5,
+                    "line-opacity": 0.95
+                }
+            });
+            historyPreviewMap.addSource("history-preview-points", {
+                type: "geojson",
+                data: { type: "FeatureCollection", features: previewPointFeatures }
+            });
+            historyPreviewMap.addLayer({
+                id: "history-preview-points-layer",
+                type: "circle",
+                source: "history-preview-points",
+                paint: {
+                    "circle-radius": 6,
+                    "circle-color": ["coalesce", ["get", "color"], "#64ffda"],
+                    "circle-stroke-color": "#ffffff",
+                    "circle-stroke-width": 2
+                }
+            });
+            if (boundsPoints.length) {
+                fitMapToLatLngs(historyPreviewMap, boundsPoints, { padding: 20, duration: 0, animate: false });
+            }
+        });
+        setTimeout(() => historyPreviewMap?.resize(), 50);
     } catch (err) {
         console.error("Failed to render history map preview:", err);
         container.innerHTML = "";
@@ -5265,42 +5755,52 @@ async function loadHistoryRouteOnMap(routeId) {
             .filter(tick => Number.isFinite(Number(tick.lat)) && Number.isFinite(Number(tick.lon)))
             .map(tick => [Number(tick.lat), Number(tick.lon)]);
 
-        const startIcon = createCustomIcon("green");
-        const endIcon = createCustomIcon("red");
-
         if (tickCoords.length > 0) {
             if (tickCoords.length >= 2) {
-                const startMarkerLoc = L.marker(tickCoords[0], { icon: startIcon, interactive: true })
-                    .bindPopup(`<strong>Recorded start:</strong> ${tickCoords[0][0].toFixed(5)}, ${tickCoords[0][1].toFixed(5)}`)
-                    .addTo(map);
+                const startMarkerLoc = createPinMarker(tickCoords[0], {
+                    draggable: false,
+                    icon: createCustomIcon("green"),
+                    popupHtml: `<strong>Recorded start:</strong> ${tickCoords[0][0].toFixed(5)}, ${tickCoords[0][1].toFixed(5)}`
+                });
                 historyMarkers.push(startMarkerLoc);
 
-                const endMarkerLoc = L.marker(tickCoords.at(-1), { icon: endIcon, interactive: true })
-                    .bindPopup(`<strong>Recorded end:</strong> ${tickCoords.at(-1)[0].toFixed(5)}, ${tickCoords.at(-1)[1].toFixed(5)}`)
-                    .addTo(map);
+                const endMarkerLoc = createPinMarker(tickCoords.at(-1), {
+                    draggable: false,
+                    icon: createCustomIcon("red"),
+                    popupHtml: `<strong>Recorded end:</strong> ${tickCoords.at(-1)[0].toFixed(5)}, ${tickCoords.at(-1)[1].toFixed(5)}`
+                });
                 historyMarkers.push(endMarkerLoc);
 
-                const tickLine = L.polyline(tickCoords, {
-                    color: "#f97316",
-                    weight: 5,
-                    opacity: 0.9
-                }).addTo(map);
-                historyPolylines.push(tickLine);
+                updateDynamicOverlaySource("historyLine", "history-route-line", {
+                    type: "FeatureCollection",
+                    features: [{
+                        type: "Feature",
+                        geometry: {
+                            type: "LineString",
+                            coordinates: latLngCoordsToGeoJson(tickCoords)
+                        },
+                        properties: {}
+                    }]
+                });
+                updateDynamicOverlaySource("historyPoint", "history-route-point", EMPTY_FEATURE_COLLECTION);
             } else if (tickCoords.length === 1) {
-                const dotMarker = L.circleMarker(tickCoords[0], {
-                    radius: 5,
-                    color: "#fff",
-                    weight: 1,
-                    fillColor: "#f97316",
-                    fillOpacity: 1
-                }).addTo(map);
-                historyMarkers.push(dotMarker);
+                updateDynamicOverlaySource("historyLine", "history-route-line", EMPTY_FEATURE_COLLECTION);
+                updateDynamicOverlaySource("historyPoint", "history-route-point", {
+                    type: "FeatureCollection",
+                    features: [{
+                        type: "Feature",
+                        geometry: {
+                            type: "Point",
+                            coordinates: [tickCoords[0][1], tickCoords[0][0]]
+                        },
+                        properties: {}
+                    }]
+                });
             }
 
-            const bounds = L.latLngBounds(tickCoords);
-            map.fitBounds(bounds, { padding: [40, 40] });
+            fitMapToLatLngs(map, tickCoords, getFitBoundsOptions());
         } else {
-            map.setView(BOULDER_CO, ZOOM_LEVEL);
+            map.easeTo({ center: [BOULDER_CO[1], BOULDER_CO[0]], zoom: ZOOM_LEVEL, duration: 400 });
         }
         
         const distanceMiles = (getHistoryDisplayDistanceMeters(route) / 1609.34).toFixed(2);
@@ -5337,8 +5837,9 @@ async function loadHistoryRouteOnMap(routeId) {
 }
 
 function clearHistoryMapLayers() {
-    historyMarkers.forEach(m => map.removeLayer(m));
+    historyMarkers.forEach(m => removeMapMarker(m));
     historyMarkers = [];
-    historyPolylines.forEach(p => map.removeLayer(p));
     historyPolylines = [];
+    updateDynamicOverlaySource("historyLine", "history-route-line", EMPTY_FEATURE_COLLECTION);
+    updateDynamicOverlaySource("historyPoint", "history-route-point", EMPTY_FEATURE_COLLECTION);
 }

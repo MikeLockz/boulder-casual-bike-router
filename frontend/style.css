@@ -394,10 +394,8 @@ body {
     font-size: 13px;
 }
 
-.map-non-plan .leaflet-overlay-pane path:not(.official-bike-route-path),
-.map-non-plan .leaflet-marker-pane,
-.map-non-plan .leaflet-tooltip-pane,
-.map-non-plan .leaflet-popup-pane {
+.map-non-plan .maplibregl-marker,
+.map-non-plan .maplibregl-popup {
     opacity: 0;
     pointer-events: none;
 }
@@ -821,27 +819,169 @@ input[type="range"]::-webkit-slider-thumb:hover {
     gap: 6px;
 }
 
-/* Leaflet container adjustments */
-.leaflet-container {
-    background: #0c0d12 !important;
+/* MapLibre container adjustments */
+.maplibregl-map {
+    background: #0c0d12;
+    font-family: 'Outfit', sans-serif;
 }
 
-/* Style leaflet popups to match dark theme */
-.leaflet-popup-content-wrapper, .leaflet-popup-tip {
+.maplibregl-map.map-theme-daylight {
+    background: #f2f3f5;
+}
+
+/* Style MapLibre popups to match dark theme */
+.maplibregl-popup-content {
     background: var(--bg-sidebar) !important;
     color: var(--text-primary) !important;
     border: 1px solid var(--border-color);
+    border-radius: 10px !important;
+    padding: 10px 12px !important;
     backdrop-filter: blur(10px);
-}
-
-.leaflet-popup-content {
+    -webkit-backdrop-filter: blur(10px);
     font-family: 'Outfit', sans-serif;
     font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-/* Glow effects for active path segments on leaflet */
-.path-glow {
-    filter: drop-shadow(0 0 3px rgba(100, 255, 218, 0.4));
+.maplibregl-popup-close-button {
+    color: var(--text-secondary) !important;
+    font-size: 16px;
+    padding: 2px 6px;
+}
+
+.maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+    border-bottom-color: var(--bg-sidebar) !important;
+}
+
+.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+    border-top-color: var(--bg-sidebar) !important;
+}
+
+.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+    border-right-color: var(--bg-sidebar) !important;
+}
+
+.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+    border-left-color: var(--bg-sidebar) !important;
+}
+
+.maplibregl-ctrl-attrib {
+    background: rgba(15, 23, 42, 0.72) !important;
+    color: rgba(226, 232, 240, 0.85) !important;
+    font-size: 11px !important;
+}
+
+.maplibregl-ctrl-attrib a {
+    color: #93c5fd !important;
+}
+
+.map-theme-daylight .maplibregl-ctrl-attrib {
+    background: rgba(255, 255, 255, 0.82) !important;
+    color: #334155 !important;
+}
+
+.map-theme-daylight .maplibregl-ctrl-attrib a {
+    color: #1d4ed8 !important;
+}
+
+/* Map Style Switcher */
+.map-theme-group {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.map-theme-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.map-theme-switcher {
+    display: inline-flex;
+    background: rgba(15, 23, 42, 0.7);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 3px;
+    gap: 3px;
+}
+
+.map-theme-btn {
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.map-theme-btn.active {
+    background: var(--accent-color);
+    color: #0b1220;
+}
+
+.map-theme-floating-btn {
+    bottom: 92px;
+}
+
+@media (max-width: 768px) {
+    .map-theme-floating-btn {
+        bottom: auto;
+        top: 136px;
+    }
+}
+
+.custom-marker-icon {
+    width: 30px;
+    height: 42px;
+    cursor: pointer;
+}
+
+.crossing-marker-icon {
+    width: 26px;
+    height: 26px;
+    cursor: pointer;
+}
+
+.bike-route-popup-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.bike-route-popup-btn {
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(30, 41, 59, 0.9);
+    color: #f8fafc;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.bike-route-popup-btn:hover {
+    border-color: var(--accent-color);
+    color: var(--accent-color);
 }
 
 
@@ -1094,30 +1234,31 @@ input[type="range"]::-webkit-slider-thumb:hover {
     font-size: 11px;
 }
 
-/* Leaflet Layer Control Dark/Glassmorphic Overrides */
-.leaflet-control-layers {
+/* MapLibre control dark/glassmorphic overrides */
+.maplibregl-ctrl-group {
     background: rgba(18, 20, 26, 0.85) !important;
     backdrop-filter: blur(12px) !important;
     -webkit-backdrop-filter: blur(12px) !important;
     border: 1px solid var(--border-color) !important;
     border-radius: 8px !important;
-    color: var(--text-primary) !important;
-    font-family: 'Outfit', sans-serif !important;
     box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4) !important;
 }
 
-.leaflet-control-layers-overlays label {
-    font-size: 13px;
-    font-weight: 500;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--text-primary) !important;
+.maplibregl-ctrl-group button + button {
+    border-top-color: rgba(255, 255, 255, 0.1) !important;
 }
 
-.leaflet-control-layers-toggle {
-    filter: invert(1);
+.maplibregl-ctrl-group .maplibregl-ctrl-icon {
+    filter: invert(0.92);
+}
+
+.map-theme-daylight .maplibregl-ctrl-group {
+    background: rgba(255, 255, 255, 0.92) !important;
+    border-color: rgba(15, 23, 42, 0.14) !important;
+}
+
+.map-theme-daylight .maplibregl-ctrl-group .maplibregl-ctrl-icon {
+    filter: none;
 }
 
 /* Crossing popup styles */
@@ -2642,12 +2783,8 @@ input[type="range"]::-webkit-slider-thumb:hover {
     pointer-events: none;
 }
 
-.history-map-preview .leaflet-control-container {
+.history-map-preview .maplibregl-control-container {
     display: none;
-}
-
-.history-map-preview .leaflet-interactive {
-    cursor: pointer;
 }
 
 .history-detail-title {

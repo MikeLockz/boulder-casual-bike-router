@@ -3,6 +3,10 @@ import SwiftData
 
 @main
 struct ColoradoBikeMapApp: App {
+    init() {
+        OfflineMapManager.configureNetworking()
+    }
+
     var body: some Scene {
         WindowGroup {
             MainTabView()

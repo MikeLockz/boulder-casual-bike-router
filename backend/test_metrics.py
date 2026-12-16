@@ -95,6 +95,64 @@ class MetricsTests(unittest.TestCase):
         self.assertNotIn(b'untrusted-client-name', metrics.data)
         self.assertNotIn(b'injected-route-type', metrics.data)
 
+    def test_graph_build_pipeline_metrics_record_cache_hit_full_build_and_error(self):
+        client = router.app.test_client()
+
+        class FakeGraph:
+            def number_of_nodes(self):
+                return 1234
+
+            def number_of_edges(self):
+                return 5678
+
+        # 1. Cache-hit build on front_range
+        router.mark_graph_build_started('front_range')
+        in_progress = client.get('/internal/metrics')
+        self.assertEqual(in_progress.status_code, 200)
+        self.assertIn(b'colorado_bike_map_graph_building{region="front_range"} 1.0', in_progress.data)
+
+        with router.graph_build_lock:
+            router.graph_build_statuses['front_range'].update({
+                'source': 'cache',
+                'cache_hit': True,
+            })
+        router.mark_graph_build_ready('front_range', FakeGraph())
+
+        metrics_ready = client.get('/internal/metrics')
+        self.assertEqual(metrics_ready.status_code, 200)
+        self.assertIn(b'colorado_bike_map_graph_building{region="front_range"} 0.0', metrics_ready.data)
+        self.assertIn(
+            b'colorado_bike_map_graph_builds_total{engine="python",outcome="success",region="front_range",source="cache"}',
+            metrics_ready.data,
+        )
+        self.assertIn(
+            b'colorado_bike_map_graph_build_duration_seconds_count{engine="python",outcome="success",region="front_range",source="cache"}',
+            metrics_ready.data,
+        )
+        self.assertIn(b'colorado_bike_map_graph_build_cache_hit{region="front_range"} 1.0', metrics_ready.data)
+        self.assertIn(b'colorado_bike_map_graph_nodes{region="front_range"} 1234.0', metrics_ready.data)
+        self.assertIn(b'colorado_bike_map_graph_edges{region="front_range"} 5678.0', metrics_ready.data)
+        self.assertIn(b'colorado_bike_map_graph_last_build_duration_seconds{region="front_range"}', metrics_ready.data)
+        self.assertIn(b'colorado_bike_map_graph_last_build_timestamp_seconds{region="front_range"}', metrics_ready.data)
+
+        # 2. Failed build with untrusted region/engine/source gets bounded labels
+        router.mark_graph_build_started('untrusted-region-xyz')
+        router.mark_graph_build_error(
+            'untrusted-region-xyz',
+            RuntimeError('boom'),
+            engine='untrusted-engine',
+            source='untrusted-source',
+        )
+        metrics_err = client.get('/internal/metrics')
+        self.assertEqual(metrics_err.status_code, 200)
+        self.assertIn(
+            b'colorado_bike_map_graph_builds_total{engine="unknown",outcome="error",region="other",source="unknown"}',
+            metrics_err.data,
+        )
+        self.assertNotIn(b'untrusted-region-xyz', metrics_err.data)
+        self.assertNotIn(b'untrusted-engine', metrics_err.data)
+        self.assertNotIn(b'untrusted-source', metrics_err.data)
+
 
 class InternalAnalyticsSummaryTests(unittest.TestCase):
     VALID_TOKEN = 'test-grafana-analytics-summary-token-9876543210'

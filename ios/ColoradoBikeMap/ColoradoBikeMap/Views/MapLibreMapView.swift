@@ -1,0 +1,805 @@
+import SwiftUI
+import UIKit
+import MapKit
+import CoreLocation
+import MapLibre
+
+/// Info returned when the user taps an official bike-route vector feature on the map.
+struct InspectedBikeRoute: Equatable, Identifiable {
+    let id = UUID()
+    let name: String
+    let facilityType: String
+    let category: String
+    let coordinate: CLLocationCoordinate2D
+
+    static func == (lhs: InspectedBikeRoute, rhs: InspectedBikeRoute) -> Bool {
+        lhs.name == rhs.name &&
+        lhs.facilityType == rhs.facilityType &&
+        lhs.category == rhs.category &&
+        lhs.coordinate.latitude == rhs.coordinate.latitude &&
+        lhs.coordinate.longitude == rhs.coordinate.longitude
+    }
+}
+
+/// Battery-aware camera throttle for active navigation:
+/// allows an update when >= 1.0 s elapsed OR > 3° heading delta OR > 5 m displacement.
+struct NavigationCameraThrottle {
+    static let minIntervalSeconds: TimeInterval = 1.0
+    static let minHeadingDeltaDegrees: Double = 3.0
+    static let minDistanceMeters: CLLocationDistance = 5.0
+
+    private(set) var lastTimestamp: Date?
+    private(set) var lastHeading: CLLocationDirection?
+    private(set) var lastLocation: CLLocation?
+
+    mutating func reset() {
+        lastTimestamp = nil
+        lastHeading = nil
+        lastLocation = nil
+    }
+
+    mutating func shouldUpdate(location: CLLocation, heading: CLLocationDirection, now: Date = Date()) -> Bool {
+        guard let prevTime = lastTimestamp,
+              let prevHeading = lastHeading,
+              let prevLocation = lastLocation else {
+            record(location: location, heading: heading, now: now)
+            return true
+        }
+
+        let elapsed = now.timeIntervalSince(prevTime)
+        let headingDiff = Self.shortestHeadingDelta(from: prevHeading, to: heading)
+        let distance = location.distance(from: prevLocation)
+
+        if elapsed >= Self.minIntervalSeconds ||
+            headingDiff > Self.minHeadingDeltaDegrees ||
+            distance > Self.minDistanceMeters {
+            record(location: location, heading: heading, now: now)
+            return true
+        }
+        return false
+    }
+
+    private mutating func record(location: CLLocation, heading: CLLocationDirection, now: Date) {
+        lastTimestamp = now
+        lastHeading = heading
+        lastLocation = location
+    }
+
+    static func shortestHeadingDelta(from lhs: CLLocationDirection, to rhs: CLLocationDirection) -> Double {
+        let diff = abs((rhs - lhs).truncatingRemainder(dividingBy: 360.0))
+        return diff > 180.0 ? 360.0 - diff : diff
+    }
+}
+
+private enum MapLibreAnnotationKind: String {
+    case start
+    case destination
+    case home
+}
+
+private final class MapLibrePinAnnotation: MLNPointAnnotation {
+    let kind: MapLibreAnnotationKind
+
+    init(kind: MapLibreAnnotationKind, coordinate: CLLocationCoordinate2D, title: String?) {
+        self.kind = kind
+        super.init()
+        self.coordinate = coordinate
+        self.title = title
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+private final class DraggablePinAnnotationView: MLNAnnotationView {
+    var onDragStateChange: ((MLNAnnotationViewDragState) -> Void)?
+    private let badgeView = UIView()
+    private let iconView = UIImageView()
+
+    override init(annotation: (any MLNAnnotation)?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        frame = CGRect(x: 0, y: 0, width: 34, height: 34)
+        centerOffset = CGVector(dx: 0, dy: -6)
+        backgroundColor = .clear
+
+        badgeView.frame = CGRect(x: 2, y: 2, width: 30, height: 30)
+        badgeView.layer.cornerRadius = 15
+        badgeView.layer.borderWidth = 2.5
+        badgeView.layer.borderColor = UIColor.white.cgColor
+        badgeView.layer.shadowColor = UIColor.black.cgColor
+        badgeView.layer.shadowOpacity = 0.45
+        badgeView.layer.shadowRadius = 4
+        badgeView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        addSubview(badgeView)
+
+        iconView.frame = CGRect(x: 7, y: 7, width: 16, height: 16)
+        iconView.contentMode = .scaleAspectFit
+        iconView.tintColor = .white
+        badgeView.addSubview(iconView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(for kind: MapLibreAnnotationKind) {
+        switch kind {
+        case .start:
+            badgeView.backgroundColor = UIColor(Color.primaryMint)
+            iconView.image = UIImage(systemName: "location.fill")
+        case .destination:
+            badgeView.backgroundColor = UIColor(Color.errorRose)
+            iconView.image = UIImage(systemName: "mappin")
+        case .home:
+            badgeView.backgroundColor = UIColor(Color.mintGlow)
+            iconView.image = UIImage(systemName: "house.fill")
+        }
+        isDraggable = true
+    }
+
+    override func setDragState(_ dragState: MLNAnnotationViewDragState, animated: Bool) {
+        super.setDragState(dragState, animated: animated)
+        onDragStateChange?(dragState)
+    }
+}
+
+struct MapLibreMapView: UIViewRepresentable {
+    static let bikeRouteLayerIDs: Set<String> = [
+        "bike-routes-designated",
+        "bike-routes-lanes",
+        "bike-routes-protected",
+        "bike-routes-paths"
+    ]
+
+    @Binding var cameraPosition: MapCameraPosition
+
+    let styleURL: URL
+    let mapTheme: MapTheme
+    let isNavigationActive: Bool
+    let startLocation: CLLocationCoordinate2D?
+    let endLocation: CLLocationCoordinate2D?
+    let selectedHistoryActualCoordinates: [CLLocationCoordinate2D]
+    let pendingHomeCoordinate: CLLocationCoordinate2D?
+    let userCoordinate: CLLocationCoordinate2D?
+    let routeCoordinatePaths: [[CLLocationCoordinate2D]]
+    let waypoints: [CLLocationCoordinate2D]
+    let showOfficialRoutes: Bool
+    let isSelectingHomeLocation: Bool
+    let mapSelectionMode: MapSelectionTarget?
+    let onMapTap: (CLLocationCoordinate2D) -> Void
+    let onBikeRouteInspect: (InspectedBikeRoute?) -> Void
+    let onStartDragChanged: (CLLocationCoordinate2D) -> Void
+    let onStartDragEnded: (CLLocationCoordinate2D) -> Void
+    let onEndDragChanged: (CLLocationCoordinate2D) -> Void
+    let onEndDragEnded: (CLLocationCoordinate2D) -> Void
+    let onHomeDragChanged: (CLLocationCoordinate2D) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> MLNMapView {
+        let mapView = MLNMapView(frame: .zero, styleURL: styleURL)
+        mapView.delegate = context.coordinator
+        mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        mapView.showsUserLocation = false
+        mapView.compassView.compassVisibility = .adaptive
+        mapView.logoView.isHidden = true
+        mapView.attributionButton.isHidden = false
+        mapView.allowsRotating = true
+        mapView.allowsTilting = false
+        mapView.maximumPitch = 0
+        mapView.preferredFramesPerSecond = isNavigationActive
+            ? MLNMapViewPreferredFramesPerSecond(rawValue: 30)
+            : .default
+
+        let tapGesture = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tapGesture.delegate = context.coordinator
+        for recognizer in mapView.gestureRecognizers ?? [] where recognizer is UITapGestureRecognizer {
+            tapGesture.require(toFail: recognizer)
+        }
+        mapView.addGestureRecognizer(tapGesture)
+
+        context.coordinator.lastAppliedStyleURL = styleURL
+        context.coordinator.applyCamera(cameraPosition, to: mapView, animated: false)
+        return mapView
+    }
+
+    func updateUIView(_ mapView: MLNMapView, context: Context) {
+        context.coordinator.parent = self
+
+        let targetFPS: MLNMapViewPreferredFramesPerSecond = isNavigationActive
+            ? MLNMapViewPreferredFramesPerSecond(rawValue: 30)
+            : .default
+        if mapView.preferredFramesPerSecond != targetFPS {
+            mapView.preferredFramesPerSecond = targetFPS
+        }
+
+        if context.coordinator.lastAppliedStyleURL != styleURL {
+            context.coordinator.lastAppliedStyleURL = styleURL
+            context.coordinator.styleLoaded = false
+            mapView.styleURL = styleURL
+        }
+
+        context.coordinator.applyCamera(cameraPosition, to: mapView, animated: true)
+        context.coordinator.updateAnnotations(on: mapView)
+        if let style = mapView.style, context.coordinator.styleLoaded {
+            context.coordinator.syncBikeRoutesVisibility(in: style)
+            context.coordinator.updateDynamicLayers(in: style)
+        }
+    }
+
+    final class Coordinator: NSObject, MLNMapViewDelegate, UIGestureRecognizerDelegate {
+        var parent: MapLibreMapView
+        var lastAppliedStyleURL: URL?
+        var styleLoaded = false
+
+        private var isApplyingCamera = false
+        private var lastCameraSignature: String?
+        private var lastPinSignature: String?
+        private var pinAnnotations: [MapLibrePinAnnotation] = []
+        private var lastRouteOverlaySignature: String?
+        private var lastWaypointSignature: String?
+        private var lastUserCoordSignature: String?
+
+        private static let routeCasingSourceID = "cbm-active-route-casing-source"
+        private static let routeCasingLayerID = "cbm-active-route-casing-layer"
+        private static let routeSourceID = "cbm-active-route-source"
+        private static let routeLayerID = "cbm-active-route-layer"
+        private static let historySourceID = "cbm-history-route-source"
+        private static let historyLayerID = "cbm-history-route-layer"
+        private static let historyDotSourceID = "cbm-history-dot-source"
+        private static let historyDotLayerID = "cbm-history-dot-layer"
+        private static let waypointSourceID = "cbm-waypoints-source"
+        private static let waypointLayerID = "cbm-waypoints-layer"
+        private static let userHaloSourceID = "cbm-user-location-source"
+        private static let userHaloLayerID = "cbm-user-halo-layer"
+        private static let userDotLayerID = "cbm-user-dot-layer"
+
+        init(_ parent: MapLibreMapView) {
+            self.parent = parent
+        }
+
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended,
+                  let mapView = recognizer.view as? MLNMapView else { return }
+
+            let point = recognizer.location(in: mapView)
+            let coordinate = mapView.convert(point, toCoordinateFrom: mapView)
+
+            if parent.isSelectingHomeLocation || parent.mapSelectionMode != nil {
+                parent.onBikeRouteInspect(nil)
+                parent.onMapTap(coordinate)
+                return
+            }
+
+            guard parent.showOfficialRoutes, !parent.isNavigationActive else {
+                parent.onBikeRouteInspect(nil)
+                return
+            }
+
+            let hitRect = CGRect(x: point.x - 14, y: point.y - 14, width: 28, height: 28)
+            let features = mapView.visibleFeatures(in: hitRect, styleLayerIdentifiers: MapLibreMapView.bikeRouteLayerIDs)
+            if let feature = features.first {
+                let attrs = feature.attributes
+                let name = (attrs["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let facility = (attrs["FACILITYTYPE"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let category = (attrs["route_category"] as? String) ?? "other"
+                let inspected = InspectedBikeRoute(
+                    name: (name?.isEmpty == false ? name! : "Official Bike Route"),
+                    facilityType: (facility?.isEmpty == false ? facility! : "Bike Route"),
+                    category: category,
+                    coordinate: coordinate
+                )
+                parent.onBikeRouteInspect(inspected)
+            } else {
+                parent.onBikeRouteInspect(nil)
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        // MARK: - MLNMapViewDelegate
+
+        func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+            styleLoaded = true
+            lastRouteOverlaySignature = nil
+            lastWaypointSignature = nil
+            lastUserCoordSignature = nil
+            syncBikeRoutesVisibility(in: style)
+            ensureDynamicLayers(in: style)
+            updateDynamicLayers(in: style)
+            updateAnnotations(on: mapView)
+        }
+
+        func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
+            guard !isApplyingCamera else { return }
+            let cam = mapView.camera
+            lastCameraSignature = String(
+                format: "c:%.6f:%.6f:%.1f:%.1f:%.1f",
+                cam.centerCoordinate.latitude,
+                cam.centerCoordinate.longitude,
+                cam.altitude,
+                cam.heading,
+                0.0
+            )
+            parent.cameraPosition = .camera(
+                MapCamera(
+                    centerCoordinate: cam.centerCoordinate,
+                    distance: cam.altitude,
+                    heading: cam.heading,
+                    pitch: 0.0
+                )
+            )
+        }
+
+        func mapView(_ mapView: MLNMapView, viewFor annotation: any MLNAnnotation) -> MLNAnnotationView? {
+            guard let pin = annotation as? MapLibrePinAnnotation else { return nil }
+            let reuseID = "cbm-pin-\(pin.kind.rawValue)"
+            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: reuseID) as? DraggablePinAnnotationView)
+                ?? DraggablePinAnnotationView(annotation: pin, reuseIdentifier: reuseID)
+            view.annotation = pin
+            view.configure(for: pin.kind)
+            view.onDragStateChange = { [weak self, weak pin] dragState in
+                guard let self, let pin else { return }
+                switch dragState {
+                case .dragging:
+                    self.handleDrag(pin, ended: false)
+                case .ending, .canceling:
+                    self.handleDrag(pin, ended: true)
+                default:
+                    break
+                }
+            }
+            return view
+        }
+
+        private func handleDrag(_ annotation: MapLibrePinAnnotation, ended: Bool) {
+            switch annotation.kind {
+            case .start:
+                ended ? parent.onStartDragEnded(annotation.coordinate) : parent.onStartDragChanged(annotation.coordinate)
+            case .destination:
+                ended ? parent.onEndDragEnded(annotation.coordinate) : parent.onEndDragChanged(annotation.coordinate)
+            case .home:
+                parent.onHomeDragChanged(annotation.coordinate)
+            }
+        }
+
+        // MARK: - Camera
+
+        func applyCamera(_ position: MapCameraPosition, to mapView: MLNMapView, animated: Bool) {
+            let signature = cameraSignature(for: position)
+            guard signature != lastCameraSignature else { return }
+            lastCameraSignature = signature
+            isApplyingCamera = true
+            defer { isApplyingCamera = false }
+
+            if let camera = position.camera {
+                // Enforce flat 2D camera (pitch = 0) for battery efficiency & readability
+                let mlnCamera = MLNMapCamera(
+                    lookingAtCenter: camera.centerCoordinate,
+                    altitude: max(120, camera.distance),
+                    pitch: 0,
+                    heading: camera.heading
+                )
+                mapView.setCamera(mlnCamera, withDuration: animated ? 0.35 : 0, animationTimingFunction: nil)
+            } else if let region = position.region {
+                let halfLat = max(0.0005, region.span.latitudeDelta / 2.0)
+                let halfLon = max(0.0005, region.span.longitudeDelta / 2.0)
+                let sw = CLLocationCoordinate2D(
+                    latitude: max(-85.0, region.center.latitude - halfLat),
+                    longitude: max(-180.0, region.center.longitude - halfLon)
+                )
+                let ne = CLLocationCoordinate2D(
+                    latitude: min(85.0, region.center.latitude + halfLat),
+                    longitude: min(180.0, region.center.longitude + halfLon)
+                )
+                let bounds = MLNCoordinateBounds(sw: sw, ne: ne)
+                mapView.setVisibleCoordinateBounds(bounds, edgePadding: .zero, animated: animated, completionHandler: nil)
+            }
+        }
+
+        private func cameraSignature(for position: MapCameraPosition) -> String {
+            if let camera = position.camera {
+                return String(
+                    format: "c:%.6f:%.6f:%.1f:%.1f:%.1f",
+                    camera.centerCoordinate.latitude,
+                    camera.centerCoordinate.longitude,
+                    camera.distance,
+                    camera.heading,
+                    0.0
+                )
+            }
+            if let region = position.region {
+                return String(
+                    format: "r:%.6f:%.6f:%.6f:%.6f",
+                    region.center.latitude,
+                    region.center.longitude,
+                    region.span.latitudeDelta,
+                    region.span.longitudeDelta
+                )
+            }
+            return "unknown"
+        }
+
+        // MARK: - Style Layers
+
+        func syncBikeRoutesVisibility(in style: MLNStyle) {
+            for layerID in MapLibreMapView.bikeRouteLayerIDs {
+                style.layer(withIdentifier: layerID)?.isVisible = parent.showOfficialRoutes
+            }
+        }
+
+        private func ensureDynamicLayers(in style: MLNStyle) {
+            let emptyCollection = MLNShapeCollectionFeature(shapes: [])
+
+            func ensureSource(_ id: String) -> MLNShapeSource {
+                if let existing = style.source(withIdentifier: id) as? MLNShapeSource {
+                    return existing
+                }
+                let src = MLNShapeSource(identifier: id, shape: emptyCollection, options: nil)
+                style.addSource(src)
+                return src
+            }
+
+            let casingSrc = ensureSource(Self.routeCasingSourceID)
+            if style.layer(withIdentifier: Self.routeCasingLayerID) == nil {
+                let layer = MLNLineStyleLayer(identifier: Self.routeCasingLayerID, source: casingSrc)
+                layer.lineColor = NSExpression(forConstantValue: parent.mapTheme == .daylight ? UIColor.white : UIColor(red: 0.03, green: 0.04, blue: 0.07, alpha: 1.0))
+                layer.lineWidth = NSExpression(forConstantValue: 10.5)
+                layer.lineOpacity = NSExpression(forConstantValue: 0.85)
+                layer.lineCap = NSExpression(forConstantValue: "round")
+                layer.lineJoin = NSExpression(forConstantValue: "round")
+                style.addLayer(layer)
+            }
+
+            let routeSrc = ensureSource(Self.routeSourceID)
+            if style.layer(withIdentifier: Self.routeLayerID) == nil {
+                let layer = MLNLineStyleLayer(identifier: Self.routeLayerID, source: routeSrc)
+                layer.lineColor = NSExpression(forConstantValue: UIColor(Color.primaryMint))
+                layer.lineWidth = NSExpression(forConstantValue: 6.5)
+                layer.lineOpacity = NSExpression(forConstantValue: 0.96)
+                layer.lineCap = NSExpression(forConstantValue: "round")
+                layer.lineJoin = NSExpression(forConstantValue: "round")
+                style.addLayer(layer)
+            }
+
+            let historySrc = ensureSource(Self.historySourceID)
+            if style.layer(withIdentifier: Self.historyLayerID) == nil {
+                let layer = MLNLineStyleLayer(identifier: Self.historyLayerID, source: historySrc)
+                layer.lineColor = NSExpression(forConstantValue: UIColor(Color.primaryMint))
+                layer.lineWidth = NSExpression(forConstantValue: 5.0)
+                layer.lineOpacity = NSExpression(forConstantValue: 0.95)
+                layer.lineCap = NSExpression(forConstantValue: "round")
+                layer.lineJoin = NSExpression(forConstantValue: "round")
+                style.addLayer(layer)
+            }
+
+            let historyDotSrc = ensureSource(Self.historyDotSourceID)
+            if style.layer(withIdentifier: Self.historyDotLayerID) == nil {
+                let layer = MLNCircleStyleLayer(identifier: Self.historyDotLayerID, source: historyDotSrc)
+                layer.circleRadius = NSExpression(forConstantValue: 6.0)
+                layer.circleColor = NSExpression(forConstantValue: UIColor(Color.primaryMint))
+                layer.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
+                layer.circleStrokeWidth = NSExpression(forConstantValue: 2.0)
+                style.addLayer(layer)
+            }
+
+            let wpSrc = ensureSource(Self.waypointSourceID)
+            if style.layer(withIdentifier: Self.waypointLayerID) == nil {
+                let layer = MLNCircleStyleLayer(identifier: Self.waypointLayerID, source: wpSrc)
+                layer.circleRadius = NSExpression(forConstantValue: 5.5)
+                layer.circleColor = NSExpression(forConstantValue: UIColor(red: 1.0, green: 0.70, blue: 0.0, alpha: 1.0))
+                layer.circleOpacity = NSExpression(forConstantValue: 0.85)
+                layer.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
+                layer.circleStrokeWidth = NSExpression(forConstantValue: 2.0)
+                style.addLayer(layer)
+            }
+
+            let userSrc = ensureSource(Self.userHaloSourceID)
+            if style.layer(withIdentifier: Self.userHaloLayerID) == nil {
+                let halo = MLNCircleStyleLayer(identifier: Self.userHaloLayerID, source: userSrc)
+                halo.circleRadius = NSExpression(forConstantValue: 13.0)
+                halo.circleColor = NSExpression(forConstantValue: UIColor(red: 0.26, green: 0.52, blue: 0.96, alpha: 0.28))
+                style.addLayer(halo)
+            }
+            if style.layer(withIdentifier: Self.userDotLayerID) == nil {
+                let dot = MLNCircleStyleLayer(identifier: Self.userDotLayerID, source: userSrc)
+                dot.circleRadius = NSExpression(forConstantValue: 7.0)
+                dot.circleColor = NSExpression(forConstantValue: UIColor(red: 0.26, green: 0.52, blue: 0.96, alpha: 1.0))
+                dot.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
+                dot.circleStrokeWidth = NSExpression(forConstantValue: 2.5)
+                style.addLayer(dot)
+            }
+        }
+
+        func updateDynamicLayers(in style: MLNStyle) {
+            ensureDynamicLayers(in: style)
+
+            let routeSig = routeOverlaySignature()
+            if routeSig != lastRouteOverlaySignature {
+                lastRouteOverlaySignature = routeSig
+
+                var routeShapes: [MLNPolylineFeature] = []
+                for path in parent.routeCoordinatePaths where path.count >= 2 {
+                    var mutable = path
+                    routeShapes.append(MLNPolylineFeature(coordinates: &mutable, count: UInt(mutable.count)))
+                }
+
+                let routeCollection = MLNShapeCollectionFeature(shapes: routeShapes)
+                (style.source(withIdentifier: Self.routeCasingSourceID) as? MLNShapeSource)?.shape = routeCollection
+                (style.source(withIdentifier: Self.routeSourceID) as? MLNShapeSource)?.shape = routeCollection
+
+                var historyLineShapes: [MLNPolylineFeature] = []
+                var historyDotShapes: [MLNPointFeature] = []
+                if parent.routeCoordinatePaths.isEmpty {
+                    if parent.selectedHistoryActualCoordinates.count >= 2 {
+                        var mutable = parent.selectedHistoryActualCoordinates
+                        historyLineShapes.append(MLNPolylineFeature(coordinates: &mutable, count: UInt(mutable.count)))
+                    } else if parent.selectedHistoryActualCoordinates.count == 1,
+                              let single = parent.selectedHistoryActualCoordinates.first {
+                        let pt = MLNPointFeature()
+                        pt.coordinate = single
+                        historyDotShapes.append(pt)
+                    }
+                }
+                (style.source(withIdentifier: Self.historySourceID) as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: historyLineShapes)
+                (style.source(withIdentifier: Self.historyDotSourceID) as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: historyDotShapes)
+            }
+
+            let wpSig = parent.isSelectingHomeLocation
+                ? "hidden"
+                : parent.waypoints.map { "\(rounded($0.latitude)),\(rounded($0.longitude))" }.joined(separator: "|")
+            if wpSig != lastWaypointSignature {
+                lastWaypointSignature = wpSig
+                let wpShapes: [MLNPointFeature] = parent.isSelectingHomeLocation ? [] : parent.waypoints.map { coord in
+                    let feat = MLNPointFeature()
+                    feat.coordinate = coord
+                    return feat
+                }
+                (style.source(withIdentifier: Self.waypointSourceID) as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: wpShapes)
+            }
+
+            let userSig = parent.userCoordinate.map { "\(rounded($0.latitude)),\(rounded($0.longitude))" } ?? "none"
+            if userSig != lastUserCoordSignature {
+                lastUserCoordSignature = userSig
+                var userShapes: [MLNPointFeature] = []
+                if let coord = parent.userCoordinate {
+                    let pt = MLNPointFeature()
+                    pt.coordinate = coord
+                    userShapes.append(pt)
+                }
+                (style.source(withIdentifier: Self.userHaloSourceID) as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: userShapes)
+            }
+        }
+
+        // MARK: - Draggable Annotations
+
+        func updateAnnotations(on mapView: MLNMapView) {
+            let nextPins = makePinAnnotations()
+            let sig = nextPins
+                .map { "\($0.kind.rawValue):\(rounded($0.coordinate.latitude)):\(rounded($0.coordinate.longitude))" }
+                .joined(separator: "|")
+            guard sig != lastPinSignature else { return }
+            lastPinSignature = sig
+
+            if !pinAnnotations.isEmpty {
+                mapView.removeAnnotations(pinAnnotations)
+            }
+            pinAnnotations = nextPins
+            if !pinAnnotations.isEmpty {
+                mapView.addAnnotations(pinAnnotations)
+            }
+        }
+
+        private func makePinAnnotations() -> [MapLibrePinAnnotation] {
+            var list: [MapLibrePinAnnotation] = []
+            if !parent.isSelectingHomeLocation {
+                if let start = parent.startLocation {
+                    list.append(MapLibrePinAnnotation(kind: .start, coordinate: start, title: "Start"))
+                } else if let first = parent.selectedHistoryActualCoordinates.first {
+                    list.append(MapLibrePinAnnotation(kind: .start, coordinate: first, title: "Start"))
+                }
+
+                if let end = parent.endLocation {
+                    list.append(MapLibrePinAnnotation(kind: .destination, coordinate: end, title: "Destination"))
+                } else if parent.selectedHistoryActualCoordinates.count >= 2,
+                          let last = parent.selectedHistoryActualCoordinates.last {
+                    list.append(MapLibrePinAnnotation(kind: .destination, coordinate: last, title: "Destination"))
+                }
+            }
+
+            if let pendingHome = parent.pendingHomeCoordinate {
+                list.append(MapLibrePinAnnotation(kind: .home, coordinate: pendingHome, title: "Home"))
+            }
+            return list
+        }
+
+        private func routeOverlaySignature() -> String {
+            let routes = parent.routeCoordinatePaths.map { path in
+                let first = path.first.map { "\(rounded($0.latitude)),\(rounded($0.longitude))" } ?? ""
+                let mid = path.isEmpty ? "" : "\(rounded(path[path.count / 2].latitude)),\(rounded(path[path.count / 2].longitude))"
+                let last = path.last.map { "\(rounded($0.latitude)),\(rounded($0.longitude))" } ?? ""
+                return "\(path.count):\(first):\(mid):\(last)"
+            }.joined(separator: ";")
+            let history = parent.selectedHistoryActualCoordinates
+            let historySig: String
+            if history.isEmpty {
+                historySig = "0"
+            } else {
+                let first = "\(rounded(history[0].latitude)),\(rounded(history[0].longitude))"
+                let mid = "\(rounded(history[history.count / 2].latitude)),\(rounded(history[history.count / 2].longitude))"
+                let last = "\(rounded(history[history.count - 1].latitude)),\(rounded(history[history.count - 1].longitude))"
+                historySig = "\(history.count):\(first):\(mid):\(last)"
+            }
+            return "\(routes)|\(historySig)"
+        }
+
+        private func rounded(_ value: CLLocationDegrees) -> String {
+            String(format: "%.6f", value)
+        }
+    }
+}
+
+/// Non-interactive MapLibre route preview card used inside `HistoryTabView`.
+struct MapLibreHistoryPreviewView: UIViewRepresentable {
+    let styleURL: URL
+    let coordinates: [CLLocationCoordinate2D]
+    let fallbackCoordinate: CLLocationCoordinate2D
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> MLNMapView {
+        let mapView = MLNMapView(frame: .zero, styleURL: styleURL)
+        mapView.delegate = context.coordinator
+        mapView.isUserInteractionEnabled = false
+        mapView.allowsScrolling = false
+        mapView.allowsZooming = false
+        mapView.allowsRotating = false
+        mapView.allowsTilting = false
+        mapView.compassView.isHidden = true
+        mapView.logoView.isHidden = true
+        mapView.attributionButton.isHidden = true
+        mapView.preferredFramesPerSecond = MLNMapViewPreferredFramesPerSecond(rawValue: 30)
+        context.coordinator.lastStyleURL = styleURL
+        context.coordinator.fitCamera(on: mapView)
+        return mapView
+    }
+
+    func updateUIView(_ mapView: MLNMapView, context: Context) {
+        context.coordinator.parent = self
+        if context.coordinator.lastStyleURL != styleURL {
+            context.coordinator.lastStyleURL = styleURL
+            context.coordinator.styleLoaded = false
+            mapView.styleURL = styleURL
+        }
+        if let style = mapView.style, context.coordinator.styleLoaded {
+            context.coordinator.applyRoute(to: style)
+        }
+        context.coordinator.fitCamera(on: mapView)
+    }
+
+    final class Coordinator: NSObject, MLNMapViewDelegate {
+        var parent: MapLibreHistoryPreviewView
+        var lastStyleURL: URL?
+        var styleLoaded = false
+        private var lastFitSignature: String?
+
+        private static let lineSourceID = "cbm-preview-line-source"
+        private static let lineLayerID = "cbm-preview-line-layer"
+        private static let startSourceID = "cbm-preview-start-source"
+        private static let startLayerID = "cbm-preview-start-layer"
+        private static let endSourceID = "cbm-preview-end-source"
+        private static let endLayerID = "cbm-preview-end-layer"
+
+        init(_ parent: MapLibreHistoryPreviewView) {
+            self.parent = parent
+        }
+
+        func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+            styleLoaded = true
+            for layerID in MapLibreMapView.bikeRouteLayerIDs {
+                style.layer(withIdentifier: layerID)?.isVisible = false
+            }
+            applyRoute(to: style)
+            fitCamera(on: mapView)
+        }
+
+        func applyRoute(to style: MLNStyle) {
+            let coords = parent.coordinates
+            var lineShapes: [MLNPolylineFeature] = []
+            if coords.count >= 2 {
+                var mutable = coords
+                lineShapes.append(MLNPolylineFeature(coordinates: &mutable, count: UInt(mutable.count)))
+            }
+            let lineCollection = MLNShapeCollectionFeature(shapes: lineShapes)
+            if let src = style.source(withIdentifier: Self.lineSourceID) as? MLNShapeSource {
+                src.shape = lineCollection
+            } else {
+                let src = MLNShapeSource(identifier: Self.lineSourceID, shape: lineCollection, options: nil)
+                style.addSource(src)
+                let layer = MLNLineStyleLayer(identifier: Self.lineLayerID, source: src)
+                layer.lineColor = NSExpression(forConstantValue: UIColor(Color.mintGlow))
+                layer.lineWidth = NSExpression(forConstantValue: 4.5)
+                layer.lineCap = NSExpression(forConstantValue: "round")
+                layer.lineJoin = NSExpression(forConstantValue: "round")
+                style.addLayer(layer)
+            }
+
+            var startShapes: [MLNPointFeature] = []
+            if let first = coords.first {
+                let pt = MLNPointFeature()
+                pt.coordinate = first
+                startShapes.append(pt)
+            }
+            let startCollection = MLNShapeCollectionFeature(shapes: startShapes)
+            if let src = style.source(withIdentifier: Self.startSourceID) as? MLNShapeSource {
+                src.shape = startCollection
+            } else {
+                let src = MLNShapeSource(identifier: Self.startSourceID, shape: startCollection, options: nil)
+                style.addSource(src)
+                let layer = MLNCircleStyleLayer(identifier: Self.startLayerID, source: src)
+                layer.circleRadius = NSExpression(forConstantValue: 6.0)
+                layer.circleColor = NSExpression(forConstantValue: UIColor(Color.primaryMint))
+                layer.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
+                layer.circleStrokeWidth = NSExpression(forConstantValue: 2.0)
+                style.addLayer(layer)
+            }
+
+            var endShapes: [MLNPointFeature] = []
+            if coords.count >= 2, let last = coords.last {
+                let pt = MLNPointFeature()
+                pt.coordinate = last
+                endShapes.append(pt)
+            }
+            let endCollection = MLNShapeCollectionFeature(shapes: endShapes)
+            if let src = style.source(withIdentifier: Self.endSourceID) as? MLNShapeSource {
+                src.shape = endCollection
+            } else {
+                let src = MLNShapeSource(identifier: Self.endSourceID, shape: endCollection, options: nil)
+                style.addSource(src)
+                let layer = MLNCircleStyleLayer(identifier: Self.endLayerID, source: src)
+                layer.circleRadius = NSExpression(forConstantValue: 6.0)
+                layer.circleColor = NSExpression(forConstantValue: UIColor(Color.errorRose))
+                layer.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
+                layer.circleStrokeWidth = NSExpression(forConstantValue: 2.0)
+                style.addLayer(layer)
+            }
+        }
+
+        func fitCamera(on mapView: MLNMapView) {
+            let coords = parent.coordinates
+            let sig = "\(coords.count):\(coords.first?.latitude ?? parent.fallbackCoordinate.latitude):\(coords.last?.longitude ?? parent.fallbackCoordinate.longitude)"
+            guard sig != lastFitSignature else { return }
+            lastFitSignature = sig
+
+            if coords.count >= 2 {
+                let lats = coords.map(\.latitude)
+                let lons = coords.map(\.longitude)
+                if let minLat = lats.min(), let maxLat = lats.max(),
+                   let minLon = lons.min(), let maxLon = lons.max() {
+                    let bounds = MLNCoordinateBounds(
+                        sw: CLLocationCoordinate2D(latitude: minLat, longitude: minLon),
+                        ne: CLLocationCoordinate2D(latitude: maxLat, longitude: maxLon)
+                    )
+                    mapView.setVisibleCoordinateBounds(
+                        bounds,
+                        edgePadding: UIEdgeInsets(top: 22, left: 22, bottom: 22, right: 22),
+                        animated: false,
+                        completionHandler: nil
+                    )
+                    return
+                }
+            }
+            let center = coords.first ?? parent.fallbackCoordinate
+            mapView.setCenter(center, zoomLevel: 14, animated: false)
+        }
+    }
+}

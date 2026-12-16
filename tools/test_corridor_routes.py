@@ -73,25 +73,28 @@ def fetch_bike_routes(api_base, region="front_range"):
         return json.loads(resp.read().decode("utf-8"))
 
 
-CARTO_DARK_TILES = "https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png"
-CARTO_LIGHT_TILES = "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
+MAPLIBRE_CSS_CDN = "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.css"
+MAPLIBRE_JS_CDN = "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.js"
 
 
 def generate_golden_routes_html(results, api_base, generated_at=None, layer_inspections=None):
-    """Build a self-contained single-page Leaflet gallery for visual golden-route inspection."""
+    """Build a self-contained single-page MapLibre gallery for visual golden-route inspection."""
     timestamp = generated_at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     layer_list = list(layer_inspections or [])
     passed_count = sum(1 for r in results if r["status"] == "PASS") + sum(1 for l in layer_list if l["status"] == "PASS")
     total_count = len(results) + len(layer_list)
     failed_count = total_count - passed_count
+    origin = api_base.rstrip("/")
+    if origin.endswith("/api"):
+        origin = origin[:-4]
     payload_json = json.dumps(
         {
             "apiBase": api_base,
             "generatedAt": timestamp,
             "infraColors": INFRA_COLORS,
             "officialLayerColors": OFFICIAL_LAYER_COLORS,
-            "darkTiles": CARTO_DARK_TILES,
-            "lightTiles": CARTO_LIGHT_TILES,
+            "darkStyleUrl": f"{origin}/map-styles/dark.json",
+            "daylightStyleUrl": f"{origin}/map-styles/daylight.json",
             "routes": results,
             "layerInspections": layer_list,
         },
@@ -123,7 +126,7 @@ def generate_golden_routes_html(results, api_base, generated_at=None, layer_insp
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Colorado Bike Map — Golden Routes Visual Review</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+<link rel="stylesheet" href="{MAPLIBRE_CSS_CDN}" />
 <style>
   :root {{
     color-scheme: dark light;
@@ -422,7 +425,7 @@ def generate_golden_routes_html(results, api_base, generated_at=None, layer_insp
     width: 100%;
     height: 540px;
   }}
-  .leaflet-control-attribution {{
+  .maplibregl-ctrl-attrib {{
     font-size: 9px !important;
     opacity: 0.7;
   }}
@@ -444,7 +447,7 @@ def generate_golden_routes_html(results, api_base, generated_at=None, layer_insp
         <button class="btn" data-filter="boulder">Boulder / Corridor</button>
         <button class="btn" data-filter="layer">Bike Layer ({len(layer_list)})</button>
         <button class="btn" id="btn-overview">Overview Map</button>
-        <button class="btn" id="btn-basemap">Light Map</button>
+        <button class="btn" id="btn-basemap">Daylight Map</button>
       </div>
     </div>
     <div class="legend">
@@ -471,77 +474,44 @@ def generate_golden_routes_html(results, api_base, generated_at=None, layer_insp
   </div>
 </div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="{MAPLIBRE_JS_CDN}"></script>
 <script>
 const DATA = {payload_json};
-let tileStyle = "dark";
-const mapInstances = [];
+let mapTheme = "dark";
+const cardEntries = [];
+let activeCardMaps = [];
+const MAX_ACTIVE_CARD_MAPS = 8;
 let overviewMap = null;
-let overviewTileLayer = null;
 let modalMap = null;
-let modalTileLayer = null;
-let modalContentLayer = null;
+let modalMarkers = [];
+let modalSpec = null;
 
-function tileUrl() {{
-  return tileStyle === "dark" ? DATA.darkTiles : DATA.lightTiles;
+function styleUrl() {{
+  return mapTheme === "dark" ? DATA.darkStyleUrl : DATA.daylightStyleUrl;
 }}
 
-function makePin(cls, text) {{
-  return L.divIcon({{
-    className: "",
-    html: `<div class="pin ${{cls}}">${{text}}</div>`,
-    iconSize: [18, 18],
-    iconAnchor: [9, 9],
-  }});
+function toLngLat(pt) {{
+  return [Number(pt[1]), Number(pt[0])];
 }}
 
-function renderRouteIntoLayer(route, layerGroup, canvasRenderer) {{
-  const boundsPts = [];
-  if (route.start) boundsPts.push(route.start);
-  if (route.end) boundsPts.push(route.end);
+function toGeoLine(coords) {{
+  return (coords || []).filter(p => Array.isArray(p) && p.length >= 2).map(toLngLat);
+}}
 
-  (route.segments || []).forEach(seg => {{
-    if (!seg.c || seg.c.length < 2) return;
-    const color = DATA.infraColors[seg.t] || "#60a5fa";
-    const isCrossing = seg.t === "crossing_safe" || seg.t === "crossing_unsafe";
-    const poly = L.polyline(seg.c, {{
-      color,
-      weight: isCrossing ? 6 : 4,
-      opacity: 0.95,
-      renderer: canvasRenderer,
-    }});
-    poly.bindTooltip(
-      `<strong>${{escapeHtml(seg.n)}}</strong><br/>${{seg.t}} · ${{Math.round(seg.l)}}m`,
-      {{ sticky: true }}
-    );
-    poly.addTo(layerGroup);
-    seg.c.forEach(p => boundsPts.push(p));
-  }});
-
-  (route.crossings || []).forEach(c => {{
-    if (c.type === "crossing_unsafe") {{
-      L.circleMarker([c.lat, c.lon], {{
-        radius: 5,
-        color: "#fff",
-        weight: 1.5,
-        fillColor: "#ff9100",
-        fillOpacity: 1,
-        renderer: canvasRenderer,
-      }}).bindTooltip(`Unsafe crossing: ${{escapeHtml(c.name)}}`).addTo(layerGroup);
-    }}
-  }});
-
-  if (route.start) {{
-    L.marker(route.start, {{ icon: makePin("pin-s", "S") }}).bindTooltip("Start").addTo(layerGroup);
+function boundsFromLatLngs(pts) {{
+  const b = new maplibregl.LngLatBounds();
+  let n = 0;
+  for (const p of pts || []) {{
+    if (Array.isArray(p) && p.length >= 2) {{ b.extend(toLngLat(p)); n += 1; }}
   }}
-  (route.waypoints || []).forEach((wp, i) => {{
-    L.marker(wp, {{ icon: makePin("pin-w", String(i + 1)) }}).bindTooltip(`Waypoint ${{i + 1}}`).addTo(layerGroup);
-  }});
-  if (route.end) {{
-    L.marker(route.end, {{ icon: makePin("pin-e", "E") }}).bindTooltip("Destination").addTo(layerGroup);
-  }}
+  return n > 0 ? b : null;
+}}
 
-  return boundsPts;
+function makePinEl(cls, text) {{
+  const el = document.createElement("div");
+  el.className = `pin ${{cls}}`;
+  el.textContent = text;
+  return el;
 }}
 
 function escapeHtml(str) {{
@@ -552,28 +522,120 @@ function escapeHtml(str) {{
     .replace(/"/g, "&quot;");
 }}
 
+function applyRoute(targetMap, route, markerSink) {{
+  const lineFeatures = [];
+  const boundsPts = [];
+  if (route.start) boundsPts.push(route.start);
+  if (route.end) boundsPts.push(route.end);
+  (route.segments || []).forEach(seg => {{
+    const line = toGeoLine(seg.c);
+    if (line.length < 2) return;
+    const isCrossing = seg.t === "crossing_safe" || seg.t === "crossing_unsafe";
+    lineFeatures.push({{
+      type: "Feature",
+      geometry: {{ type: "LineString", coordinates: line }},
+      properties: {{ color: DATA.infraColors[seg.t] || "#60a5fa", width: isCrossing ? 6 : 4 }},
+    }});
+    seg.c.forEach(p => boundsPts.push(p));
+  }});
+  const fc = {{ type: "FeatureCollection", features: lineFeatures }};
+  const src = targetMap.getSource("gr-route");
+  if (src) src.setData(fc);
+  else targetMap.addSource("gr-route", {{ type: "geojson", data: fc }});
+  if (!targetMap.getLayer("gr-route-layer")) {{
+    targetMap.addLayer({{
+      id: "gr-route-layer",
+      type: "line",
+      source: "gr-route",
+      layout: {{ "line-cap": "round", "line-join": "round" }},
+      paint: {{ "line-color": ["coalesce", ["get", "color"], "#60a5fa"], "line-width": ["coalesce", ["get", "width"], 4], "line-opacity": 0.95 }},
+    }});
+  }}
+  markerSink.forEach(m => m.remove());
+  markerSink.length = 0;
+  if (route.start) markerSink.push(new maplibregl.Marker({{ element: makePinEl("pin-s", "S"), anchor: "center" }}).setLngLat(toLngLat(route.start)).addTo(targetMap));
+  (route.waypoints || []).forEach((wp, i) => markerSink.push(new maplibregl.Marker({{ element: makePinEl("pin-w", String(i + 1)), anchor: "center" }}).setLngLat(toLngLat(wp)).addTo(targetMap)));
+  if (route.end) markerSink.push(new maplibregl.Marker({{ element: makePinEl("pin-e", "E"), anchor: "center" }}).setLngLat(toLngLat(route.end)).addTo(targetMap));
+  return boundsPts;
+}}
+
+function applyInspection(targetMap, insp, markerSink) {{
+  markerSink.forEach(m => m.remove());
+  markerSink.length = 0;
+  const palette = DATA.officialLayerColors || {{}};
+  const features = (insp.polylines || []).flatMap(pl => {{
+    const line = toGeoLine(pl.c);
+    if (line.length < 2) return [];
+    const cat = pl.cat || "other";
+    return [{{ type: "Feature", geometry: {{ type: "LineString", coordinates: line }}, properties: {{ color: palette[cat] || "#94a3b8", width: cat === "paths" ? 3.5 : 2.6 }} }}];
+  }});
+  const fc = {{ type: "FeatureCollection", features }};
+  const src = targetMap.getSource("gr-insp");
+  if (src) src.setData(fc);
+  else targetMap.addSource("gr-insp", {{ type: "geojson", data: fc }});
+  if (!targetMap.getLayer("gr-insp-layer")) {{
+    targetMap.addLayer({{
+      id: "gr-insp-layer",
+      type: "line",
+      source: "gr-insp",
+      layout: {{ "line-cap": "round", "line-join": "round" }},
+      paint: {{ "line-color": ["coalesce", ["get", "color"], "#94a3b8"], "line-width": ["coalesce", ["get", "width"], 2.6], "line-opacity": 0.78 }},
+    }});
+  }}
+}}
+
+function unmountEntry(entry) {{
+  if (!entry || !entry.map) return;
+  entry.markers.forEach(m => m.remove());
+  entry.markers = [];
+  try {{ entry.map.remove(); }} catch (_) {{}}
+  entry.map = null;
+  activeCardMaps = activeCardMaps.filter(x => x !== entry);
+}}
+
+function mountEntry(entry) {{
+  if (!entry || entry.map) return;
+  while (activeCardMaps.length >= MAX_ACTIVE_CARD_MAPS) {{
+    const old = activeCardMaps.shift();
+    if (old && old !== entry) unmountEntry(old);
+  }}
+  const map = new maplibregl.Map({{
+    container: entry.containerId,
+    style: styleUrl(),
+    center: entry.center ? toLngLat(entry.center) : (entry.route?.start ? toLngLat(entry.route.start) : [-105.16, 39.98]),
+    zoom: entry.zoom || 13,
+    scrollZoom: false,
+    attributionControl: {{ compact: true }},
+  }});
+  entry.map = map;
+  entry.markers = [];
+  activeCardMaps.push(entry);
+  map.on("style.load", () => {{
+    if (entry.kind === "route") {{
+      const pts = applyRoute(map, entry.route, entry.markers);
+      entry.bounds = boundsFromLatLngs(pts);
+      if (entry.bounds) map.fitBounds(entry.bounds, {{ padding: 22, duration: 0 }});
+    }} else {{
+      applyInspection(map, entry.inspection, entry.markers);
+      map.jumpTo({{ center: toLngLat(entry.center), zoom: entry.zoom || 16 }});
+    }}
+  }});
+}}
+
 function buildCards() {{
   const grid = document.getElementById("cards-grid");
   DATA.routes.forEach((route, idx) => {{
     const card = document.createElement("div");
     card.className = "card" + (route.status === "FAIL" ? " failed" : "");
+    card.dataset.kind = "route";
     card.dataset.status = route.status.toLowerCase();
     card.dataset.group = route.group;
-
-    const weightsBadge = route.weights
-      ? `<span class="badge badge-weights">custom weights</span>`
-      : "";
-    const statusBadge = route.status === "PASS"
-      ? `<span class="badge badge-pass">PASS</span>`
-      : `<span class="badge badge-fail">FAIL</span>`;
-    const errHtml = (route.errors || []).length
-      ? `<div class="errs">${{route.errors.map(e => "• " + escapeHtml(e)).join("<br/>")}}</div>`
-      : "";
+    card.dataset.cardIdx = String(idx);
+    const weightsBadge = route.weights ? `<span class="badge badge-weights">custom weights</span>` : "";
+    const statusBadge = route.status === "PASS" ? `<span class="badge badge-pass">PASS</span>` : `<span class="badge badge-fail">FAIL</span>`;
+    const errHtml = (route.errors || []).length ? `<div class="errs">${{route.errors.map(e => "• " + escapeHtml(e)).join("<br/>")}}</div>` : "";
     const crossingNames = [...new Set((route.crossings || []).filter(c => c.name && c.name !== "Unnamed Path").map(c => c.name))].slice(0, 4);
-    const footMeta = crossingNames.length
-      ? `Crossings: ${{escapeHtml(crossingNames.join(", "))}}`
-      : `Segments: ${{(route.segments || []).length}} merged · ${{route.region || "front_range"}}`;
-
+    const footMeta = crossingNames.length ? `Crossings: ${{escapeHtml(crossingNames.join(", "))}}` : `Segments: ${{(route.segments || []).length}} merged · ${{route.region || "front_range"}}`;
     card.innerHTML = `
       <div class="card-head">
         <div class="card-title-row">
@@ -595,61 +657,11 @@ function buildCards() {{
           <button class="map-btn" data-expand="${{idx}}">Expand</button>
         </div>
       </div>
-      <div class="card-foot">
-        ${{errHtml}}
-        <div>${{footMeta}}</div>
-      </div>
+      <div class="card-foot">${{errHtml}}<div>${{footMeta}}</div></div>
     `;
     grid.appendChild(card);
-
-    const map = L.map(`map-${{idx}}`, {{
-      zoomControl: false,
-      scrollWheelZoom: false,
-      preferCanvas: true,
-    }});
-    const tileLayer = L.tileLayer(tileUrl(), {{ maxZoom: 19 }}).addTo(map);
-    const canvasRenderer = L.canvas({{ padding: 0.5 }});
-    const group = L.layerGroup().addTo(map);
-    const boundsPts = renderRouteIntoLayer(route, group, canvasRenderer);
-    let bounds = null;
-    if (boundsPts.length >= 2) {{
-      bounds = L.latLngBounds(boundsPts);
-      map.fitBounds(bounds, {{ padding: [22, 22] }});
-    }} else if (route.start) {{
-      map.setView(route.start, 13);
-    }}
-    mapInstances.push({{ map, tileLayer, bounds, route, kind: "route" }});
+    cardEntries.push({{ containerId: `map-${{idx}}`, cardEl: card, map: null, markers: [], bounds: null, route, kind: "route" }});
   }});
-
-  function renderLayerInspectionIntoLayer(insp, layerGroup, canvasRenderer) {{
-    if (insp.bbox && insp.bbox.length === 4) {{
-      const [south, west, north, east] = insp.bbox;
-      L.rectangle([[south, west], [north, east]], {{
-        color: "#94a3b8",
-        weight: 1,
-        opacity: 0.45,
-        dashArray: "4 4",
-        fill: false,
-        interactive: false,
-        renderer: canvasRenderer,
-      }}).addTo(layerGroup);
-    }}
-    const palette = DATA.officialLayerColors || {{}};
-    (insp.polylines || []).forEach(pl => {{
-      if (!pl.c || pl.c.length < 2) return;
-      const cat = pl.cat || "other";
-      L.polyline(pl.c, {{
-        color: palette[cat] || "#94a3b8",
-        weight: cat === "paths" ? 3.5 : 2.6,
-        opacity: 0.72,
-        lineCap: "round",
-        lineJoin: "round",
-        renderer: canvasRenderer,
-      }})
-        .bindTooltip(`<strong>${{escapeHtml(cat)}}</strong> · ${{pl.verts ?? pl.c.length}} pts in box`, {{ sticky: true }})
-        .addTo(layerGroup);
-    }});
-  }}
 
   const routeCount = DATA.routes.length;
   (DATA.layerInspections || []).forEach((insp, lIdx) => {{
@@ -659,12 +671,9 @@ function buildCards() {{
     card.dataset.kind = "layer";
     card.dataset.status = insp.status.toLowerCase();
     card.dataset.group = insp.group || "broomfield";
-    const statusBadge = insp.status === "PASS"
-      ? `<span class="badge badge-pass">PASS</span>`
-      : `<span class="badge badge-fail">FAIL</span>`;
-    const errHtml = (insp.errors || []).length
-      ? `<div class="errs">${{insp.errors.map(e => "• " + escapeHtml(e)).join("<br/>")}}</div>`
-      : "";
+    card.dataset.cardIdx = String(mapIdx);
+    const statusBadge = insp.status === "PASS" ? `<span class="badge badge-pass">PASS</span>` : `<span class="badge badge-fail">FAIL</span>`;
+    const errHtml = (insp.errors || []).length ? `<div class="errs">${{insp.errors.map(e => "• " + escapeHtml(e)).join("<br/>")}}</div>` : "";
     const counts = insp.counts || {{}};
     card.innerHTML = `
       <div class="card-head">
@@ -686,87 +695,80 @@ function buildCards() {{
           <button class="map-btn" data-expand-layer="${{lIdx}}">Expand</button>
         </div>
       </div>
-      <div class="card-foot">
-        ${{errHtml}}
-        <div>${{escapeHtml(insp.description || "")}}</div>
-      </div>
+      <div class="card-foot">${{errHtml}}<div>${{escapeHtml(insp.description || "")}}</div></div>
     `;
     grid.appendChild(card);
-
-    const map = L.map(`map-${{mapIdx}}`, {{
-      zoomControl: false,
-      scrollWheelZoom: false,
-      preferCanvas: true,
-    }});
-    const tileLayer = L.tileLayer(tileUrl(), {{ maxZoom: 19 }}).addTo(map);
-    const canvasRenderer = L.canvas({{ padding: 0.5 }});
-    const group = L.layerGroup().addTo(map);
-    renderLayerInspectionIntoLayer(insp, group, canvasRenderer);
-    map.setView(insp.center, insp.zoom || 17);
-    mapInstances.push({{ map, tileLayer, center: insp.center, zoom: insp.zoom || 17, inspection: insp, kind: "layer" }});
+    cardEntries.push({{ containerId: `map-${{mapIdx}}`, cardEl: card, map: null, markers: [], center: insp.center, zoom: insp.zoom || 16, inspection: insp, kind: "layer" }});
   }});
+
+  if (typeof IntersectionObserver !== "undefined") {{
+    const obs = new IntersectionObserver(entries => {{
+      entries.forEach(io => {{
+        const entry = cardEntries[Number(io.target.dataset.cardIdx)];
+        if (entry && io.isIntersecting && entry.cardEl.style.display !== "none") mountEntry(entry);
+      }});
+    }}, {{ rootMargin: "150px 0px" }});
+    cardEntries.forEach(e => obs.observe(e.cardEl));
+  }} else {{
+    cardEntries.slice(0, MAX_ACTIVE_CARD_MAPS).forEach(mountEntry);
+  }}
 
   grid.addEventListener("click", e => {{
     const resetIdx = e.target.getAttribute("data-reset");
     if (resetIdx !== null) {{
-      const inst = mapInstances[Number(resetIdx)];
-      if (inst) {{
-        if (inst.bounds) inst.map.fitBounds(inst.bounds, {{ padding: [22, 22] }});
-        else if (inst.center) inst.map.setView(inst.center, inst.zoom || 17);
+      const entry = cardEntries[Number(resetIdx)];
+      if (entry?.map) {{
+        if (entry.bounds) entry.map.fitBounds(entry.bounds, {{ padding: 22, duration: 300 }});
+        else if (entry.center) entry.map.easeTo({{ center: toLngLat(entry.center), zoom: entry.zoom || 16, duration: 300 }});
       }}
       return;
     }}
     const expandIdx = e.target.getAttribute("data-expand");
-    if (expandIdx !== null) {{
-      openModal(DATA.routes[Number(expandIdx)]);
-      return;
-    }}
+    if (expandIdx !== null) {{ openModal(DATA.routes[Number(expandIdx)]); return; }}
     const expandLayerIdx = e.target.getAttribute("data-expand-layer");
     if (expandLayerIdx !== null) {{
       const insp = (DATA.layerInspections || [])[Number(expandLayerIdx)];
-      if (insp) {{
-        const modal = document.getElementById("modal");
-        document.getElementById("modal-title").textContent = `${{insp.name}} (${{insp.total_polylines}} lines · ${{insp.status}})`;
-        modal.classList.add("open");
-        if (!modalMap) {{
-          modalMap = L.map("modal-map", {{ preferCanvas: true }});
-          modalTileLayer = L.tileLayer(tileUrl(), {{ maxZoom: 19 }}).addTo(modalMap);
-          modalContentLayer = L.layerGroup().addTo(modalMap);
-        }}
-        modalContentLayer.clearLayers();
-        renderLayerInspectionIntoLayer(insp, modalContentLayer, L.canvas({{ padding: 0.5 }}));
-        setTimeout(() => {{
-          modalMap.invalidateSize();
-          modalMap.setView(insp.center, Math.min(18, (insp.zoom || 17) + 1));
-        }}, 30);
-      }}
+      if (insp) openLayerModal(insp);
     }}
   }});
 }}
 
-function openModal(route) {{
-  const modal = document.getElementById("modal");
-  document.getElementById("modal-title").textContent = `${{route.name}} (${{route.miles.toFixed(2)}} mi · ${{route.status}})`;
-  modal.classList.add("open");
-  if (!modalMap) {{
-    modalMap = L.map("modal-map", {{ preferCanvas: true }});
-    modalTileLayer = L.tileLayer(tileUrl(), {{ maxZoom: 19 }}).addTo(modalMap);
-    modalContentLayer = L.layerGroup().addTo(modalMap);
+function renderModalSpec() {{
+  if (!modalMap || !modalMap.isStyleLoaded() || !modalSpec) return;
+  if (modalSpec.kind === "route") {{
+    const pts = applyRoute(modalMap, modalSpec.route, modalMarkers);
+    const bounds = boundsFromLatLngs(pts);
+    if (bounds) modalMap.fitBounds(bounds, {{ padding: 36, duration: 0 }});
+  }} else {{
+    applyInspection(modalMap, modalSpec.inspection, modalMarkers);
+    modalMap.jumpTo({{ center: toLngLat(modalSpec.inspection.center), zoom: Math.min(18, (modalSpec.inspection.zoom || 16) + 1) }});
   }}
-  modalContentLayer.clearLayers();
-  const pts = renderRouteIntoLayer(route, modalContentLayer, L.canvas({{ padding: 0.5 }}));
-  setTimeout(() => {{
-    modalMap.invalidateSize();
-    if (pts.length >= 2) modalMap.fitBounds(L.latLngBounds(pts), {{ padding: [36, 36] }});
-  }}, 30);
 }}
 
-document.getElementById("modal-close").addEventListener("click", () => {{
-  document.getElementById("modal").classList.remove("open");
-}});
-document.getElementById("modal").addEventListener("click", e => {{
-  if (e.target.id === "modal") document.getElementById("modal").classList.remove("open");
-}});
+function ensureModalMap() {{
+  if (modalMap) return;
+  modalMap = new maplibregl.Map({{ container: "modal-map", style: styleUrl(), center: [-105.16, 39.98], zoom: 12, attributionControl: {{ compact: true }} }});
+  modalMap.on("style.load", renderModalSpec);
+}}
+
+function openLayerModal(insp) {{
+  document.getElementById("modal-title").textContent = `${{insp.name}} (${{insp.total_polylines}} lines · ${{insp.status}})`;
+  document.getElementById("modal").classList.add("open");
+  modalSpec = {{ kind: "layer", inspection: insp }};
+  ensureModalMap();
+  setTimeout(() => {{ modalMap.resize(); if (modalMap.isStyleLoaded()) renderModalSpec(); }}, 30);
+}}
+
+function openModal(route) {{
+  document.getElementById("modal-title").textContent = `${{route.name}} (${{route.miles.toFixed(2)}} mi · ${{route.status}})`;
+  document.getElementById("modal").classList.add("open");
+  modalSpec = {{ kind: "route", route }};
+  ensureModalMap();
+  setTimeout(() => {{ modalMap.resize(); if (modalMap.isStyleLoaded()) renderModalSpec(); }}, 30);
+}}
+
+document.getElementById("modal-close").addEventListener("click", () => document.getElementById("modal").classList.remove("open"));
+document.getElementById("modal").addEventListener("click", e => {{ if (e.target.id === "modal") document.getElementById("modal").classList.remove("open"); }});
 
 document.querySelectorAll("[data-filter]").forEach(btn => {{
   btn.addEventListener("click", () => {{
@@ -780,9 +782,9 @@ document.querySelectorAll("[data-filter]").forEach(btn => {{
       else if (f === "boulder") show = card.dataset.group === "boulder";
       else if (f === "layer") show = card.dataset.kind === "layer";
       card.style.display = show ? "" : "none";
-      if (show && mapInstances[idx]) {{
-        setTimeout(() => mapInstances[idx].map.invalidateSize(), 20);
-      }}
+      const entry = cardEntries[idx];
+      if (!show && entry?.map) unmountEntry(entry);
+      else if (show && entry?.map) setTimeout(() => entry.map?.resize(), 20);
     }});
   }});
 }});
@@ -793,34 +795,37 @@ document.getElementById("btn-overview").addEventListener("click", function() {{
   panel.classList.toggle("open", open);
   this.classList.toggle("active", open);
   if (open && !overviewMap) {{
-    overviewMap = L.map("overview-map", {{ preferCanvas: true }});
-    overviewTileLayer = L.tileLayer(tileUrl(), {{ maxZoom: 19 }}).addTo(overviewMap);
-    const allPts = [];
-    const renderer = L.canvas({{ padding: 0.5 }});
-    DATA.routes.forEach((route, i) => {{
-      const color = route.status === "FAIL" ? "#ef4444" : `hsl(${{(i * 29) % 360}}, 80%, 60%)`;
-      const pts = [];
-      (route.segments || []).forEach(seg => (seg.c || []).forEach(p => pts.push(p)));
-      if (pts.length >= 2) {{
-        L.polyline(pts, {{ color, weight: 3.5, opacity: 0.85, renderer }})
-          .bindTooltip(`#${{i + 1}} ${{escapeHtml(route.name)}} (${{route.miles.toFixed(2)}} mi · ${{route.status}})`, {{ sticky: true }})
-          .addTo(overviewMap);
-        pts.forEach(p => allPts.push(p));
-      }}
+    overviewMap = new maplibregl.Map({{ container: "overview-map", style: styleUrl(), center: [-105.16, 39.98], zoom: 11, attributionControl: {{ compact: true }} }});
+    overviewMap.on("style.load", () => {{
+      const features = [];
+      const allPts = [];
+      DATA.routes.forEach((route, i) => {{
+        const color = route.status === "FAIL" ? "#ef4444" : `hsl(${{(i * 29) % 360}}, 80%, 60%)`;
+        const pts = [];
+        (route.segments || []).forEach(seg => (seg.c || []).forEach(p => pts.push(p)));
+        const geo = toGeoLine(pts);
+        if (geo.length >= 2) {{
+          features.push({{ type: "Feature", geometry: {{ type: "LineString", coordinates: geo }}, properties: {{ color }} }});
+          pts.forEach(p => allPts.push(p));
+        }}
+      }});
+      overviewMap.addSource("gr-overview", {{ type: "geojson", data: {{ type: "FeatureCollection", features }} }});
+      overviewMap.addLayer({{ id: "gr-overview-layer", type: "line", source: "gr-overview", paint: {{ "line-color": ["get", "color"], "line-width": 3.5, "line-opacity": 0.85 }} }});
+      const bounds = boundsFromLatLngs(allPts);
+      if (bounds) overviewMap.fitBounds(bounds, {{ padding: 24, duration: 0 }});
     }});
-    if (allPts.length >= 2) overviewMap.fitBounds(L.latLngBounds(allPts), {{ padding: [24, 24] }});
   }} else if (open && overviewMap) {{
-    setTimeout(() => overviewMap.invalidateSize(), 20);
+    setTimeout(() => overviewMap.resize(), 20);
   }}
 }});
 
 document.getElementById("btn-basemap").addEventListener("click", function() {{
-  tileStyle = tileStyle === "dark" ? "light" : "dark";
-  this.textContent = tileStyle === "dark" ? "Light Map" : "Dark Map";
-  const url = tileUrl();
-  mapInstances.forEach(inst => inst.tileLayer.setUrl(url));
-  if (overviewTileLayer) overviewTileLayer.setUrl(url);
-  if (modalTileLayer) modalTileLayer.setUrl(url);
+  mapTheme = mapTheme === "dark" ? "daylight" : "dark";
+  this.textContent = mapTheme === "dark" ? "Daylight Map" : "Dark Map";
+  const url = styleUrl();
+  cardEntries.forEach(e => {{ if (e.map) e.map.setStyle(url); }});
+  if (overviewMap) overviewMap.setStyle(url);
+  if (modalMap) modalMap.setStyle(url);
 }});
 
 buildCards();
