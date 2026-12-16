@@ -65,7 +65,7 @@ class MapViewModel {
     var mapTheme: MapTheme = MapTheme.stored
     var mapStyleRevision: String? = nil
     var isRefreshingMapCache: Bool = false
-    private var mapStyleReloadNonce: Int = 0
+    var mapStyleReloadNonce: Int = 0
 
     private static func styleRevisionDefaultsKey(for theme: MapTheme, baseURL: String) -> String {
         let hostSlug = baseURL
@@ -89,22 +89,16 @@ class MapViewModel {
         }
     }
 
+    /// Canonical style URL pinned only to the persisted live revision token (never an ephemeral
+    /// reload nonce), so offline packs and cold launches always match the exact same MapLibre URL.
     var mapStyleURL: URL {
-        let effectiveRevision: String?
-        if mapStyleReloadNonce > 0 {
-            let baseRev = mapStyleRevision ?? "live"
-            effectiveRevision = "\(baseRev)-\(mapStyleReloadNonce)"
-        } else {
-            effectiveRevision = mapStyleRevision
-        }
-        return apiService.mapStyleURL(for: mapTheme, revision: effectiveRevision)
+        apiService.mapStyleURL(for: mapTheme, revision: mapStyleRevision)
     }
 
     func setMapTheme(_ theme: MapTheme) {
         guard mapTheme != theme else { return }
         mapTheme = theme
         mapStyleRevision = loadStoredStyleRevision(for: theme)
-        mapStyleReloadNonce = 0
         UserDefaults.standard.set(theme.rawValue, forKey: MapTheme.userDefaultsKey)
         Task {
             await refreshMapStyleRevisionIfNeeded()

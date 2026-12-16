@@ -125,6 +125,48 @@ def github_release_exists(tag: str) -> bool:
     return res.returncode == 0
 
 
+def expected_style_document(theme: str, expected_ver: str, origin: str = PROD_ORIGIN) -> dict | None:
+    """Build the expected rendered MapLibre style JSON for HEAD's template and tile version."""
+    template_path = REPO_ROOT / "backend" / "map_styles" / f"{theme}.json"
+    if not template_path.exists():
+        return None
+    style = json.loads(template_path.read_text(encoding="utf-8"))
+    sources = style.get("sources") or {}
+    if "openmaptiles" in sources:
+        sources["openmaptiles"]["url"] = "https://tiles.openfreemap.org/planet"
+    if "bike-routes" in sources:
+        sources["bike-routes"]["url"] = f"{origin}/tiles/{expected_ver}/bike-routes/tilejson.json?fmt=mvt"
+    style["sources"] = sources
+    return style
+
+
+def latest_deployed_apps_sha() -> str | None:
+    """Return the most recent SHA successfully deployed via deploy-apps.yml (best-effort)."""
+    res = run_capture(
+        [
+            "gh",
+            "run",
+            "list",
+            "--repo",
+            REPO_SLUG,
+            "--workflow",
+            "deploy-apps.yml",
+            "--status",
+            "success",
+            "--limit",
+            "1",
+            "--json",
+            "databaseId,headSha,createdAt",
+        ]
+    )
+    if res.returncode != 0:
+        return None
+    runs = json.loads(res.stdout or "[]")
+    if not runs:
+        return None
+    return str(runs[0].get("headSha") or "") or None
+
+
 def print_status(*, strict: bool = False) -> int:
     g = git_info()
     bundle_tag, expected_sha, expected_ver = expected_tile_info()
@@ -142,11 +184,20 @@ def print_status(*, strict: bool = False) -> int:
 
     edge_status, _, edge_health = http_get_json(f"{PROD_ORIGIN}/edge-health")
     edge_ver = (edge_health or {}).get("active_version") if edge_status == 200 else None
-    edge_style_status, edge_style_headers, _ = http_get_json(f"{PROD_ORIGIN}/map-styles/dark.json")
+    edge_style_status, edge_style_headers, edge_dark_style = http_get_json(f"{PROD_ORIGIN}/map-styles/dark.json")
     edge_etag = edge_style_headers.get("etag") if edge_style_status == 200 else None
+    expected_dark_style = expected_style_document("dark", expected_ver)
+    edge_style_matches = (
+        edge_style_status == 200
+        and isinstance(edge_dark_style, dict)
+        and expected_dark_style is not None
+        and edge_dark_style == expected_dark_style
+    )
 
     prod_cfg_status, _, prod_cfg = http_get_json(f"{PROD_ORIGIN}/api/config")
     prod_apps_ver = ((prod_cfg or {}).get("tile_versions") or {}).get("bike_routes") if prod_cfg_status == 200 else None
+    deployed_apps_sha = latest_deployed_apps_sha()
+    deployed_apps_matches_head = bool(deployed_apps_sha and deployed_apps_sha == g["head"])
 
     local_style_status, local_style_headers, local_style = http_get_json(f"{LOCAL_ORIGIN}/map-styles/dark.json")
     local_ver = None
@@ -193,13 +244,13 @@ def print_status(*, strict: bool = False) -> int:
     )
     row(
         "cloudflare edge",
-        edge_ver == expected_ver,
-        f"live={edge_ver or 'unreachable'} expected={expected_ver} dark_etag={edge_etag or 'n/a'}",
+        edge_ver == expected_ver and edge_style_matches,
+        f"tiles={edge_ver or 'unreachable'} expected={expected_ver} style_match={edge_style_matches} dark_etag={edge_etag or 'n/a'}",
     )
     row(
         "prod apps host",
-        prod_apps_ver == expected_ver,
-        f"live={prod_apps_ver or 'unreachable'} expected={expected_ver}",
+        prod_apps_ver == expected_ver and deployed_apps_matches_head,
+        f"tiles={prod_apps_ver or 'unreachable'} expected={expected_ver} deployed_sha={(deployed_apps_sha or 'unknown')[:7]} head={g['head_short']}",
     )
     row(
         "local docker (:8081)",
@@ -227,8 +278,14 @@ def print_status(*, strict: bool = False) -> int:
     return 0
 
 
-def wait_for_workflow_run(workflow_file: str, head_sha: str, *, dispatched_after: float, timeout_s: int = 1800) -> int:
-    """Locate the workflow run matching head_sha created after dispatch and watch it to completion."""
+def wait_for_workflow_run(
+    workflow_file: str,
+    *,
+    match_head_sha: str | None = None,
+    dispatched_after: float,
+    timeout_s: int = 1800,
+) -> int:
+    """Locate the newly dispatched workflow run and watch it to completion."""
     deadline = time.time() + 120
     run_id: int | None = None
     while time.time() < deadline:
@@ -244,22 +301,25 @@ def wait_for_workflow_run(workflow_file: str, head_sha: str, *, dispatched_after
                 "--limit",
                 "10",
                 "--json",
-                "databaseId,headSha,createdAt,status,conclusion",
+                "databaseId,headSha,createdAt,status,conclusion,event",
             ],
             check=True,
         )
         runs = json.loads(res.stdout or "[]")
         for r in runs:
             created = datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00")).timestamp()
-            if r.get("headSha") == head_sha and created >= dispatched_after - 15:
-                run_id = int(r["databaseId"])
-                break
+            if r.get("event") != "workflow_dispatch" or created < dispatched_after - 15:
+                continue
+            if match_head_sha and r.get("headSha") != match_head_sha:
+                continue
+            run_id = int(r["databaseId"])
+            break
         if run_id is not None:
             break
         time.sleep(3)
 
     if run_id is None:
-        sys.exit(f"Error: could not find newly dispatched {workflow_file} run for {head_sha}")
+        sys.exit(f"Error: could not find newly dispatched {workflow_file} run (match_head_sha={match_head_sha})")
 
     print(f"Watching {workflow_file} run {run_id}...", flush=True)
     subprocess.run(
@@ -417,7 +477,13 @@ def build_and_launch_ios_simulator(simulator: str = DEFAULT_SIMULATOR, *, dry_ru
     print(f"Installed & launched {wrapper_name} on {simulator} Simulator.", flush=True)
 
 
-def verify_live_production(expected_ver: str, *, check_apps: bool = True, check_edge: bool = True) -> None:
+def verify_live_production(
+    expected_ver: str,
+    *,
+    expected_head_sha: str | None = None,
+    check_apps: bool = True,
+    check_edge: bool = True,
+) -> None:
     print(f"\nVerifying live production endpoints for {expected_ver}...", flush=True)
     if check_edge:
         status, _, health = http_get_json(f"{PROD_ORIGIN}/edge-health")
@@ -426,9 +492,12 @@ def verify_live_production(expected_ver: str, *, check_apps: bool = True, check_
         for theme in ("dark", "daylight"):
             st, hdrs, style = http_get_json(f"{PROD_ORIGIN}/map-styles/{theme}.json")
             src_url = ((style or {}).get("sources") or {}).get("bike-routes", {}).get("url", "")
+            expected_doc = expected_style_document(theme, expected_ver)
             if st != 200 or expected_ver not in src_url:
                 sys.exit(f"Edge style verification failed for {theme}: status={st} source={src_url}")
-            print(f"  [OK] /map-styles/{theme}.json -> {expected_ver} (etag={hdrs.get('etag')})")
+            if expected_doc is not None and style != expected_doc:
+                sys.exit(f"Edge style content mismatch for {theme}: live style JSON differs from HEAD template")
+            print(f"  [OK] /map-styles/{theme}.json -> {expected_ver} style=exact (etag={hdrs.get('etag')})")
         tj_status, tj_hdrs, tj_data = http_get_json(f"{PROD_ORIGIN}/tiles/{expected_ver}/bike-routes/tilejson.json?fmt=mvt")
         if tj_status != 200 or not isinstance(tj_data, dict):
             sys.exit(f"Edge TileJSON verification failed: HTTP {tj_status}")
@@ -454,6 +523,8 @@ def verify_live_production(expected_ver: str, *, check_apps: bool = True, check_
         live_apps_ver = ((cfg or {}).get("tile_versions") or {}).get("bike_routes")
         if cfg_status != 200 or live_apps_ver != expected_ver:
             sys.exit(f"Apps host verification failed: /api/config status={cfg_status} tile_version={live_apps_ver}")
+        if expected_head_sha and not github_release_exists(f"apps-{expected_head_sha}"):
+            sys.exit(f"Apps host verification failed: release apps-{expected_head_sha} not found")
         print(f"  [OK] /api/config -> tile_versions.bike_routes={live_apps_ver}")
 
 
@@ -513,13 +584,20 @@ def deploy_cloudflare_edge_from_head(head_sha: str, expected_sha: str, *, dry_ru
 
 
 def cmd_deploy(args: argparse.Namespace) -> int:
+    # Refresh origin/main before checking HEAD so remote main cannot silently diverge
+    # between Edge worktree deploy and GitHub Actions release.yml dispatch.
+    if not args.dry_run:
+        fetch_res = run_capture(["git", "fetch", "origin", "main"])
+        if fetch_res.returncode != 0:
+            sys.exit(f"Error: failed to fetch origin/main: {fetch_res.stderr.strip()}")
+
     g = git_info()
     if g["branch"] != "main":
         sys.exit(f"Error: switch to branch 'main' before shipping (currently on '{g['branch']}').")
     if not g["pushed"]:
         sys.exit(
-            f"Error: local HEAD ({g['head_short']}) does not match origin/main ({str(g['origin_main'])[:7]}). "
-            "Commit and push to origin/main first."
+            f"Error: local HEAD ({g['head_short']}) does not match remote origin/main ({str(g['origin_main'])[:7]}). "
+            "Pull/rebase or push to origin/main first so Edge and apps-host deploy the exact same commit."
         )
     if g["dirty_files"] and not args.allow_dirty:
         print("Warning: working tree has uncommitted changes (use --allow-dirty to proceed anyway):")
@@ -549,7 +627,7 @@ def cmd_deploy(args: argparse.Namespace) -> int:
                 dry_run=args.dry_run,
             )
             if not args.dry_run:
-                wait_for_workflow_run("release.yml", str(g["head"]), dispatched_after=t0)
+                wait_for_workflow_run("release.yml", match_head_sha=str(g["head"]), dispatched_after=t0)
 
         t1 = time.time()
         run_stream(
@@ -570,7 +648,8 @@ def cmd_deploy(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
         )
         if not args.dry_run:
-            wait_for_workflow_run("deploy-apps.yml", str(g["head"]), dispatched_after=t1)
+            # deploy-apps.yml deploys the explicit -f release=<HEAD> input regardless of workflow ref tip.
+            wait_for_workflow_run("deploy-apps.yml", match_head_sha=None, dispatched_after=t1)
 
     if args.local:
         deploy_local_docker(dry_run=args.dry_run)
@@ -581,6 +660,7 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     if not args.dry_run:
         verify_live_production(
             expected_ver,
+            expected_head_sha=str(g["head"]),
             check_apps=not args.skip_apps,
             check_edge=not args.skip_edge,
         )
