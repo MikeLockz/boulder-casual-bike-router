@@ -158,6 +158,55 @@ graph_ready_gauge = Gauge(
     ["region"],
     registry=app_metrics_registry,
 )
+graph_builds_total = Counter(
+    "colorado_bike_map_graph_builds_total",
+    "Routing graph build and cache-load executions",
+    ["region", "engine", "source", "outcome"],
+    registry=app_metrics_registry,
+)
+graph_build_duration_seconds = Histogram(
+    "colorado_bike_map_graph_build_duration_seconds",
+    "Routing graph build and cache-load duration in seconds",
+    ["region", "engine", "source", "outcome"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300),
+    registry=app_metrics_registry,
+)
+graph_building_gauge = Gauge(
+    "colorado_bike_map_graph_building",
+    "Whether a routing graph build is currently in progress (1=building, 0=idle)",
+    ["region"],
+    registry=app_metrics_registry,
+)
+graph_last_build_duration_seconds = Gauge(
+    "colorado_bike_map_graph_last_build_duration_seconds",
+    "Duration in seconds of the most recent graph build or cache load",
+    ["region"],
+    registry=app_metrics_registry,
+)
+graph_last_build_timestamp_seconds = Gauge(
+    "colorado_bike_map_graph_last_build_timestamp_seconds",
+    "Unix timestamp of the most recent completed graph build or cache load",
+    ["region"],
+    registry=app_metrics_registry,
+)
+graph_build_cache_hit_gauge = Gauge(
+    "colorado_bike_map_graph_build_cache_hit",
+    "Whether the active routing graph was loaded from cache (1=cache hit, 0=full build)",
+    ["region"],
+    registry=app_metrics_registry,
+)
+graph_nodes_gauge = Gauge(
+    "colorado_bike_map_graph_nodes",
+    "Node count of the active routing graph",
+    ["region"],
+    registry=app_metrics_registry,
+)
+graph_edges_gauge = Gauge(
+    "colorado_bike_map_graph_edges",
+    "Edge count of the active routing graph",
+    ["region"],
+    registry=app_metrics_registry,
+)
 route_distance_meters = Histogram(
     "colorado_bike_map_route_distance_meters",
     "Calculated route distance in meters",
@@ -473,7 +522,27 @@ bike_routes_geojson_by_region = region_graphs.bike_routes_geojson
 
 # Build statuses per region
 graph_build_statuses = {}
+_graph_build_started_monotonic = {}
 graph_build_lock = threading.Lock()
+
+METRIC_GRAPH_ENGINES = {"rust", "python"}
+METRIC_GRAPH_SOURCES = {"cache", "build"}
+
+
+def _metric_graph_region(region_id):
+    if isinstance(region_id, str) and (region_id == UNIFIED_GRAPH_ID or region_id in REGIONS):
+        return region_id
+    return "other"
+
+
+def _metric_graph_engine(engine):
+    raw = str(engine or "").strip().lower()
+    return raw if raw in METRIC_GRAPH_ENGINES else "unknown"
+
+
+def _metric_graph_source(source):
+    raw = str(source or "").strip().lower()
+    return raw if raw in METRIC_GRAPH_SOURCES else "unknown"
 
 def utc_now_iso():
     return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
@@ -504,7 +573,10 @@ def _status_targets(region_id):
 
 def mark_graph_build_started(region_id):
     now_iso = utc_now_iso()
+    now_mono = time.monotonic()
+    metric_region = _metric_graph_region(region_id)
     with graph_build_lock:
+        _graph_build_started_monotonic[region_id] = now_mono
         for target in _status_targets(region_id):
             if target not in graph_build_statuses:
                 graph_build_statuses[target] = get_default_build_status()
@@ -518,18 +590,25 @@ def mark_graph_build_started(region_id):
                 "edges": 0,
                 "build_id": graph_build_statuses[target]["build_id"] + 1,
             })
+    graph_building_gauge.labels(metric_region).set(1.0)
 
 def mark_graph_build_ready(region_id, graph):
-    started_at = parse_navigation_date(graph_build_statuses.get(region_id, {}).get("started_at"))
     finished_at = datetime.datetime.now(datetime.timezone.utc)
-    duration_seconds = None
-    if started_at:
-        duration_seconds = round((finished_at - started_at).total_seconds(), 3)
     finished_iso = finished_at.isoformat().replace("+00:00", "Z")
     node_count = graph.number_of_nodes() if graph is not None else 0
     edge_count = graph.number_of_edges() if graph is not None else 0
     engine_name = "rust" if _is_rust_graph(graph) else "python"
     with graph_build_lock:
+        existing_status = graph_build_statuses.get(region_id, {})
+        started_mono = _graph_build_started_monotonic.pop(region_id, None)
+        started_at = parse_navigation_date(existing_status.get("started_at"))
+        duration_seconds = None
+        if started_mono is not None:
+            duration_seconds = round(max(0.0, time.monotonic() - started_mono), 3)
+        elif started_at:
+            duration_seconds = round(max(0.0, (finished_at - started_at).total_seconds()), 3)
+        source_name = existing_status.get("source")
+        cache_hit = existing_status.get("cache_hit")
         for target in _status_targets(region_id):
             if target not in graph_build_statuses:
                 graph_build_statuses[target] = get_default_build_status()
@@ -544,14 +623,33 @@ def mark_graph_build_ready(region_id, graph):
                 "engine": engine_name,
             })
 
-def mark_graph_build_error(region_id, error):
-    started_at = parse_navigation_date(graph_build_statuses.get(region_id, {}).get("started_at"))
+    metric_region = _metric_graph_region(region_id)
+    metric_engine = _metric_graph_engine(engine_name)
+    metric_source = _metric_graph_source(source_name)
+    graph_builds_total.labels(metric_region, metric_engine, metric_source, "success").inc()
+    if duration_seconds is not None:
+        graph_build_duration_seconds.labels(metric_region, metric_engine, metric_source, "success").observe(duration_seconds)
+        graph_last_build_duration_seconds.labels(metric_region).set(duration_seconds)
+    graph_last_build_timestamp_seconds.labels(metric_region).set(finished_at.timestamp())
+    graph_build_cache_hit_gauge.labels(metric_region).set(1.0 if (cache_hit is True or metric_source == "cache") else 0.0)
+    graph_nodes_gauge.labels(metric_region).set(float(node_count))
+    graph_edges_gauge.labels(metric_region).set(float(edge_count))
+    graph_building_gauge.labels(metric_region).set(0.0)
+
+def mark_graph_build_error(region_id, error, engine=None, source=None):
     finished_at = datetime.datetime.now(datetime.timezone.utc)
-    duration_seconds = None
-    if started_at:
-        duration_seconds = round((finished_at - started_at).total_seconds(), 3)
     finished_iso = finished_at.isoformat().replace("+00:00", "Z")
     with graph_build_lock:
+        existing_status = graph_build_statuses.get(region_id, {})
+        started_mono = _graph_build_started_monotonic.pop(region_id, None)
+        started_at = parse_navigation_date(existing_status.get("started_at"))
+        duration_seconds = None
+        if started_mono is not None:
+            duration_seconds = round(max(0.0, time.monotonic() - started_mono), 3)
+        elif started_at:
+            duration_seconds = round(max(0.0, (finished_at - started_at).total_seconds()), 3)
+        resolved_engine = engine or existing_status.get("engine")
+        resolved_source = source or existing_status.get("source")
         for target in _status_targets(region_id):
             if target not in graph_build_statuses:
                 graph_build_statuses[target] = get_default_build_status()
@@ -563,6 +661,16 @@ def mark_graph_build_error(region_id, error):
                 "nodes": 0,
                 "edges": 0,
             })
+
+    metric_region = _metric_graph_region(region_id)
+    metric_engine = _metric_graph_engine(resolved_engine)
+    metric_source = _metric_graph_source(resolved_source)
+    graph_builds_total.labels(metric_region, metric_engine, metric_source, "error").inc()
+    if duration_seconds is not None:
+        graph_build_duration_seconds.labels(metric_region, metric_engine, metric_source, "error").observe(duration_seconds)
+        graph_last_build_duration_seconds.labels(metric_region).set(duration_seconds)
+    graph_last_build_timestamp_seconds.labels(metric_region).set(finished_at.timestamp())
+    graph_building_gauge.labels(metric_region).set(0.0)
 
 def get_graph_build_status(region_id):
     with graph_build_lock:
@@ -1506,13 +1614,13 @@ def _build_graph_rust(region_id, config, weights):
         missing_osm = [os.path.basename(p) for p in osm_files if not os.path.exists(p)]
         if missing_osm:
             err = FileNotFoundError(f"Missing required OSM tile(s) for {region_id}: {', '.join(missing_osm)}")
-            mark_graph_build_error(region_id, err)
+            mark_graph_build_error(region_id, err, engine="rust", source="build")
             return None
     elif osm_files and not os.path.exists(osm_files[0]):
         try:
             fetch_osm_data(region_id)
         except Exception as e:
-            mark_graph_build_error(region_id, e)
+            mark_graph_build_error(region_id, e, engine="rust", source="build")
             return None
 
     source_hashes = get_source_hashes(config)
@@ -1565,7 +1673,7 @@ def _build_graph_rust(region_id, config, weights):
         )
     except Exception as e:
         print(f"CRITICAL ERROR: Rust graph build failed for {region_id}: {e}")
-        mark_graph_build_error(region_id, e)
+        mark_graph_build_error(region_id, e, engine="rust", source="build")
         return None
 
     geojson = build_bike_routes_geojson(region_id, store=False)
@@ -1657,7 +1765,7 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
     except Exception as e:
         print(f"CRITICAL ERROR: Failed to fetch OSM data for {region_id}: {e}")
         print(f"Graph for {region_id} will not be built. Routing will be unavailable.")
-        mark_graph_build_error(region_id, e)
+        mark_graph_build_error(region_id, e, engine="python", source="build")
         return None
 
     G = nx.DiGraph()
