@@ -1365,6 +1365,7 @@ struct MainMapView: View {
         MapLibreMapView(
             cameraPosition: $cameraPosition,
             styleURL: viewModel.mapStyleURL,
+            styleReloadNonce: viewModel.mapStyleReloadNonce,
             mapTheme: viewModel.mapTheme,
             isNavigationActive: navigationManager.isActive,
             startLocation: viewModel.startLocation,

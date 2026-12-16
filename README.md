@@ -86,3 +86,24 @@ The base Compose file keeps reload disabled and persists graph bundles in the ho
 ```bash
 GRAPH_CACHE_HOST_DIR=/root/lockdev-home/data/colorado-bike-map-graph-cache docker compose up -d --build
 ```
+
+## Shipping to Production & Refreshing Clients
+
+Production (`https://bike.lockdev.com`) is split between **Cloudflare Edge** (static web assets, `/map-styles/*.json`, and R2 PMTiles `/tiles/*`) and **`lockdev-apps`** (VM 110 `/api/*` and `/pb/*`). Merging to `main` does not auto-deploy either target; use [`tools/ship.py`](tools/ship.py):
+
+```bash
+# Inspect sync across git, tiles, Cloudflare Edge, lockdev-apps, local Docker, and iOS builds
+python3 tools/ship.py status
+
+# Deploy pushed main to Cloudflare Edge + lockdev-apps and verify all live endpoints
+python3 tools/ship.py deploy
+
+# Also rebuild local Docker (:8081) and build/install/launch on iPhone 17 Pro Simulator
+python3 tools/ship.py deploy --local --sim
+
+# Rebuild and launch iOS Simulator only
+python3 tools/ship.py ios-sim
+```
+
+- **Tile/style updates**: rebuild `backend/bike-routes.pmtiles`, publish via `python3 tools/data_bundle.py publish`, sync Cloudflare styles (`python3 cloudflare/build_styles.py --write`), merge to `main`, and run `python3 tools/ship.py deploy`.
+- **iOS cache refresh**: iOS automatically probes `/map-styles/{dark,daylight}.json` (`ETag`) on launch, foreground, and theme switch, busts MapLibre's ambient cache, and flags offline packs in **Settings → Offline Maps** when updates are available (with a manual **Refresh Map Styles & Cache** button). Only rebuild from Xcode (`⌘R`) when `ios/` Swift code changes.

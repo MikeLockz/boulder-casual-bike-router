@@ -63,15 +63,83 @@ class MapViewModel {
     var showOfficialRoutesLayer: Bool = UserDefaults.standard.bool(forKey: officialRoutesLayerPreferenceKey)
     var bikeRouteOverlayError: String?
     var mapTheme: MapTheme = MapTheme.stored
+    var mapStyleRevision: String? = nil
+    var isRefreshingMapCache: Bool = false
+    var mapStyleReloadNonce: Int = 0
 
+    private static func styleRevisionDefaultsKey(for theme: MapTheme, baseURL: String) -> String {
+        let hostSlug = baseURL
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+            .replacingOccurrences(of: "/", with: "_")
+        return "map_style_revision_\(theme.rawValue)_\(hostSlug)"
+    }
+
+    private func loadStoredStyleRevision(for theme: MapTheme) -> String? {
+        let key = Self.styleRevisionDefaultsKey(for: theme, baseURL: apiService.getBaseURL())
+        return APIService.normalizeStyleRevision(UserDefaults.standard.string(forKey: key))
+    }
+
+    private func persistStyleRevision(_ revision: String?, for theme: MapTheme) {
+        let key = Self.styleRevisionDefaultsKey(for: theme, baseURL: apiService.getBaseURL())
+        if let rev = APIService.normalizeStyleRevision(revision) {
+            UserDefaults.standard.set(rev, forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    /// Canonical style URL pinned only to the persisted live revision token (never an ephemeral
+    /// reload nonce), so offline packs and cold launches always match the exact same MapLibre URL.
     var mapStyleURL: URL {
-        apiService.mapStyleURL(for: mapTheme)
+        apiService.mapStyleURL(for: mapTheme, revision: mapStyleRevision)
     }
 
     func setMapTheme(_ theme: MapTheme) {
         guard mapTheme != theme else { return }
         mapTheme = theme
+        mapStyleRevision = loadStoredStyleRevision(for: theme)
         UserDefaults.standard.set(theme.rawValue, forKey: MapTheme.userDefaultsKey)
+        Task {
+            await refreshMapStyleRevisionIfNeeded()
+        }
+    }
+
+    /// Probes the active map style's ETag / tile version and invalidates MapLibre's ambient cache
+    /// whenever the server deploys updated bike-route styles or PMTiles.
+    func refreshMapStyleRevisionIfNeeded(forceReload: Bool = false) async {
+        let theme = mapTheme
+        if forceReload {
+            isRefreshingMapCache = true
+        }
+        defer {
+            if forceReload {
+                isRefreshingMapCache = false
+            }
+        }
+
+        let liveRevision = await apiService.fetchMapStyleRevision(for: theme)
+        guard mapTheme == theme else { return }
+
+        let changed = liveRevision != nil && liveRevision != mapStyleRevision
+        if forceReload {
+            await OfflineMapManager.shared.clearAmbientCache()
+        } else if changed {
+            await OfflineMapManager.shared.invalidateAmbientCache()
+        }
+
+        if let liveRevision {
+            persistStyleRevision(liveRevision, for: theme)
+            if changed {
+                mapStyleReloadNonce = 0
+                mapStyleRevision = liveRevision
+                return
+            }
+        }
+
+        if forceReload {
+            mapStyleReloadNonce += 1
+        }
     }
 
     // App state
@@ -162,6 +230,9 @@ class MapViewModel {
     }
 
     init() {
+        // Restore last known live map style revision so offline packs match their exact URL on cold launch.
+        mapStyleRevision = loadStoredStyleRevision(for: mapTheme)
+
         // Populate local fallback configurations so the app works offline
         loadLocalFallbacks()
 
@@ -206,12 +277,16 @@ class MapViewModel {
                 await self.loadHomeLocation()
                 await self.loadMapLayerSettings()
                 await self.loadHistory()
+                await self.refreshMapStyleRevisionIfNeeded()
             }
         }
     }
 
     /// Primary dynamic bootstrapper loaded on view appear
     func loadConfiguration() async {
+        Task {
+            await self.refreshMapStyleRevisionIfNeeded()
+        }
         do {
             let config = try await apiService.fetchConfig()
             
