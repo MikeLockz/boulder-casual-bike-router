@@ -879,6 +879,43 @@ class MultiRegionContractTests(unittest.TestCase):
             invalid_resp = self.client.get("/api/playgrounds?region=not_a_region")
             self.assertEqual(invalid_resp.status_code, 400)
 
+    def test_bike_routes_etag_and_conditional_304(self):
+        from unittest import mock
+        sample_geojson = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {"route_category": "paths", "FACILITYTYPE": "Paths"},
+                    "geometry": {
+                        "type": "MultiLineString",
+                        "coordinates": [[[-105.27, 40.01], [-105.26, 40.02]]],
+                    },
+                }
+            ],
+        }
+        with mock.patch.dict(router.bike_routes_geojson_by_region, {router.UNIFIED_GRAPH_ID: sample_geojson}, clear=True):
+            router._bike_routes_json_cache.clear()
+            first = self.client.get("/api/bike-routes")
+            self.assertEqual(first.status_code, 200)
+            etag = first.headers.get("ETag")
+            self.assertTrue(etag and etag.startswith('"') and etag.endswith('"'))
+            self.assertIn("max-age=3600", first.headers.get("Cache-Control", ""))
+            self.assertEqual(first.headers.get("Vary"), "Accept-Encoding")
+            self.assertIn("ETag", first.headers.get("Access-Control-Expose-Headers", ""))
+            self.assertIn("If-None-Match", first.headers.get("Access-Control-Allow-Headers", ""))
+
+            not_modified = self.client.get("/api/bike-routes", headers={"If-None-Match": etag})
+            self.assertEqual(not_modified.status_code, 304)
+            self.assertEqual(not_modified.data, b"")
+            self.assertEqual(not_modified.headers.get("ETag"), etag)
+
+            weak_not_modified = self.client.get("/api/bike-routes", headers={"If-None-Match": f"W/{etag}"})
+            self.assertEqual(weak_not_modified.status_code, 304)
+
+            mismatch = self.client.get("/api/bike-routes", headers={"If-None-Match": '"different-tag"'})
+            self.assertEqual(mismatch.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()
