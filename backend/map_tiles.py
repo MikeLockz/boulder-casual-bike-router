@@ -16,9 +16,17 @@ DEFAULT_BASEMAP_TILEJSON_URL = "https://tiles.openfreemap.org/planet"
 
 BIKE_ROUTES_LAYER_IDS = (
     "bike-routes-designated",
+    "bike-routes-lanes-casing",
     "bike-routes-lanes",
     "bike-routes-protected",
+    "bike-routes-connectors",
+    "bike-routes-soft-trails",
+    "bike-routes-sidepaths",
     "bike-routes-paths",
+    "bike-routes-featured-halo",
+    "bike-routes-featured",
+    "bike-routes-featured-labels",
+    "bike-routes-labels",
 )
 
 # Extensible canonical style registry (v1 ships dark + daylight; future themes register here).

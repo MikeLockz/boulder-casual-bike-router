@@ -79,8 +79,10 @@ _SLIM_GIS_KEEP = {
         "SOURCE_REGION",
         "SOURCE_PRIORITY",
         "SOURCE_TRAIL_TYPE",
+        "SOURCE_BAT_TRAILTYPE",
         "SOURCE_SURFACE_TYPE",
         "COMFORT_CLASS",
+        "WIDTH_FT",
     ),
 }
 

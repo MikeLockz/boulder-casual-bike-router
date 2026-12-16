@@ -729,7 +729,11 @@ class MultiRegionContractTests(unittest.TestCase):
         self.assertEqual(len(body["routes"]), len(router.GOLDEN_ROUTE_SCENARIOS))
         self.assertEqual(body["layer_summary"]["total"], len(router.GOLDEN_LAYER_INSPECTIONS))
         self.assertEqual(len(body["layer_inspections"]), len(router.GOLDEN_LAYER_INSPECTIONS))
-        self.assertIn("lowell_sheridan_pkwy", [item["id"] for item in body["layer_inspections"]])
+        layer_ids = [item["id"] for item in body["layer_inspections"]]
+        self.assertIn("lowell_sheridan_pkwy", layer_ids)
+        self.assertIn("broomfield_lake_link_trails", layer_ids)
+        self.assertIn("boulder_official_loops", layer_ids)
+        self.assertIn("featured_routes_legend", body)
         self.assertIn("infra_colors", body)
         self.assertIn("official_layer_colors", body)
         self.assertIn("weights_defaults", body)
@@ -845,6 +849,167 @@ class MultiRegionContractTests(unittest.TestCase):
             self.assertEqual(insp["status"], "PASS")
             self.assertEqual(insp["counts"]["paths"], 1)
             self.assertGreaterEqual(insp["counts"]["lanes"], 2)
+
+    def test_broomfield_sidepaths_featured_routes_centerlines_and_curve_preservation(self):
+        import json
+        import os
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bf_stress = os.path.join(tmpdir, "bf_stress.json")
+            bf_offstreet = os.path.join(tmpdir, "bf_offstreet.json")
+            drcog_stress = os.path.join(tmpdir, "drcog_stress.json")
+            drcog_offstreet = os.path.join(tmpdir, "drcog_offstreet.json")
+
+            # Broomfield Bike_Lanes: east curb only (lon=-105.03453)
+            with open(bf_stress, "w") as f:
+                json.dump({
+                    "type": "FeatureCollection",
+                    "features": [{
+                        "type": "Feature",
+                        "properties": {
+                            "FACILITYTYPE": "On-Street Bike Lane",
+                            "STREETNAME": "Broomfield Bike Lane",
+                            "SOURCE_REGION": "broomfield",
+                            "SOURCE_PRIORITY": 10,
+                        },
+                        "geometry": {"type": "LineString", "coordinates": [[-105.03453, 39.97820], [-105.03453, 39.97600]]},
+                    }],
+                }, f)
+
+            # Broomfield Trails: Detached Sidewalk (Broomfield Trail), Cross-walk connector, Lake Link Trail
+            with open(bf_offstreet, "w") as f:
+                json.dump({
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "FACILITYTYPE": "Sidewalk",
+                                "NAME": "Broomfield Trail",
+                                "SOURCE_REGION": "broomfield",
+                                "SOURCE_PRIORITY": 10,
+                                "SOURCE_TRAIL_TYPE": "Detached Sidewalk",
+                                "SOURCE_BAT_TRAILTYPE": "Trail",
+                            },
+                            "geometry": {"type": "LineString", "coordinates": [[-105.03444, 39.97600], [-105.03444, 39.97816]]},
+                        },
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "FACILITYTYPE": "Pedestrian Path",
+                                "NAME": "North Community Trail",
+                                "SOURCE_REGION": "broomfield",
+                                "SOURCE_PRIORITY": 10,
+                                "SOURCE_TRAIL_TYPE": "Cross-walk",
+                            },
+                            "geometry": {"type": "LineString", "coordinates": [[-105.03480, 39.97815], [-105.03444, 39.97816]]},
+                        },
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "FACILITYTYPE": "Multi-Use Path",
+                                "NAME": "Lake Link Trail",
+                                "SOURCE_REGION": "broomfield",
+                                "SOURCE_PRIORITY": 10,
+                                "SOURCE_TRAIL_TYPE": "Multi-Use Path",
+                            },
+                            "geometry": {"type": "LineString", "coordinates": [[-105.05500, 39.94000], [-105.05000, 39.94000]]},
+                        },
+                    ],
+                }, f)
+
+            # DRCOG clean single centerline down Lowell Blvd (lon=-105.03462)
+            with open(drcog_stress, "w") as f:
+                json.dump({
+                    "type": "FeatureCollection",
+                    "features": [{
+                        "type": "Feature",
+                        "properties": {
+                            "FACILITYTYPE": "On-Street Bike Lane",
+                            "STREETNAME": "LOWELL BLVD",
+                            "SOURCE_REGION": "drcog",
+                            "SOURCE_PRIORITY": 30,
+                        },
+                        "geometry": {"type": "LineString", "coordinates": [[-105.03462, 39.97820], [-105.03462, 39.97600]]},
+                    }],
+                }, f)
+
+            # DRCOG offstreet: curved switchback ramp approaching the vertical sidepath + true parallel duplicate
+            with open(drcog_offstreet, "w") as f:
+                json.dump({
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "FACILITYTYPE": "Multi-Use Path",
+                                "NAME": "Anthem Hilltop Trail",
+                                "SOURCE_REGION": "drcog",
+                                "SOURCE_PRIORITY": 30,
+                            },
+                            "geometry": {
+                                "type": "LineString",
+                                "coordinates": [
+                                    [-105.03380, 39.97775],
+                                    [-105.03425, 39.97787],
+                                    [-105.03437, 39.97793],
+                                    [-105.03430, 39.97805],
+                                    [-105.03444, 39.97815],
+                                ],
+                            },
+                        },
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "FACILITYTYPE": "Multi-Use Path",
+                                "NAME": "Parallel Duplicate",
+                                "SOURCE_REGION": "drcog",
+                                "SOURCE_PRIORITY": 30,
+                            },
+                            "geometry": {
+                                "type": "LineString",
+                                "coordinates": [[-105.03442, 39.97600], [-105.03442, 39.97816]],
+                            },
+                        },
+                    ],
+                }, f)
+
+            fake_config = {
+                "bbox": (39.90, -105.10, 40.00, -105.00),
+                "stress_cache_files": [bf_stress, drcog_stress],
+                "offstreet_cache_files": [bf_offstreet, drcog_offstreet],
+            }
+            with mock.patch.object(router, "get_region_config", return_value=fake_config):
+                gj = router.build_bike_routes_geojson(
+                    router.UNIFIED_GRAPH_ID,
+                    simplify=False,
+                    store=False,
+                    include_official_loops=False,
+                )
+
+            lanes = [f for f in gj["features"] if f["properties"]["route_category"] == "lanes"]
+            self.assertEqual(len(lanes), 1)
+            self.assertEqual(lanes[0]["properties"]["label_name"], "Lowell Blvd")
+
+            sidepaths = [f for f in gj["features"] if f["properties"]["path_subtype"] == "sidepath"]
+            self.assertEqual(len(sidepaths), 1)
+            self.assertEqual(sidepaths[0]["properties"]["featured_route"], "broomfield_trail")
+
+            connectors = [f for f in gj["features"] if f["properties"]["route_category"] == "connectors"]
+            self.assertEqual(len(connectors), 1)
+
+            lake_links = [f for f in gj["features"] if f["properties"]["featured_route"] == "lake_link"]
+            self.assertEqual(len(lake_links), 1)
+            self.assertEqual(lake_links[0]["properties"]["label_name"], "Lake Link Trail")
+
+            # Curved switchback survives all the way to the corner, while parallel duplicate is suppressed
+            ant = [f for f in gj["features"] if f["properties"]["label_name"] == "Anthem Hilltop Trail"]
+            self.assertEqual(len(ant), 1)
+            self.assertAlmostEqual(ant[0]["geometry"]["coordinates"][-1][0], -105.03444, places=5)
+            dups = [f for f in gj["features"] if f["properties"]["label_name"] == "Parallel Duplicate"]
+            self.assertEqual(len(dups), 0)
 
     def test_playgrounds_endpoint_filters_by_selected_region(self):
         from unittest import mock

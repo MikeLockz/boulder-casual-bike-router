@@ -2320,7 +2320,7 @@ def simplify_bike_route_line(
 BIKE_ROUTE_DISPLAY_CATEGORIES = {
     "paths": {
         "display_name": "Paths",
-        "facility_types": ["Multi-Use Path", "Bike Park Path", "Soft Surface Trail"],
+        "facility_types": ["Multi-Use Path", "Bike Park Path", "Soft Surface Trail", "Sidepath"],
     },
     "protected": {
         "display_name": "Protected Bike Lanes",
@@ -2334,11 +2334,205 @@ BIKE_ROUTE_DISPLAY_CATEGORIES = {
         "display_name": "Designated Bike Routes",
         "facility_types": ["Designated Bike Route"],
     },
+    "connectors": {
+        "display_name": "Trail Crossings",
+        "facility_types": ["Trail Crosswalk"],
+    },
+    "featured": {
+        "display_name": "Official Loops",
+        "facility_types": ["Official Loop"],
+    },
     "other": {
         "display_name": "Other Bike Routes",
         "facility_types": [],
     },
 }
+
+BIKE_ROUTE_FEATURED_SPECS = (
+    # Official Loops (highlighted with distinct loop colors and prominent labels)
+    {
+        "slug": "b180",
+        "label": "Boulder B-180 Loop",
+        "tier": "loop",
+        "color": "#f59e0b",
+        "patterns": (),
+    },
+    {
+        "slug": "b360",
+        "label": "Boulder B-360 Loop",
+        "tier": "loop",
+        "color": "#fb7185",
+        "patterns": (),
+    },
+    {
+        "slug": "se_community_loop",
+        "label": "Southeast Community Loop",
+        "tier": "loop",
+        "color": "#34d399",
+        "patterns": ("southeast community loop", "southeast community trail"),
+    },
+    {
+        "slug": "north_broomfield_loop",
+        "label": "North Broomfield Loop",
+        "tier": "loop",
+        "color": "#a78bfa",
+        "patterns": ("north broomfield loop",),
+    },
+    # Signature Named Regional & Town Trails
+    {
+        "slug": "lake_link",
+        "label": "Lake Link Trail",
+        "tier": "signature",
+        "color": "#2dd4bf",
+        "patterns": ("lake link trail", "broomfield lake links"),
+    },
+    {
+        "slug": "us36_bikeway",
+        "label": "US 36 Bikeway",
+        "tier": "signature",
+        "color": "#4ade80",
+        "patterns": ("us-36 bikeway", "us 36 bikeway"),
+    },
+    {
+        "slug": "broomfield_trail",
+        "label": "Broomfield Trail",
+        "tier": "signature",
+        "color": "#38bdf8",
+        "patterns": ("broomfield trail", "north community trail"),
+    },
+    {
+        "slug": "boulder_creek",
+        "label": "Boulder Creek Path",
+        "tier": "signature",
+        "color": "#06b6d4",
+        "patterns": ("boulder creek",),
+    },
+    {
+        "slug": "coal_creek",
+        "label": "Coal Creek Trail",
+        "tier": "signature",
+        "color": "#fb923c",
+        "patterns": ("coal creek",),
+    },
+    {
+        "slug": "rock_creek",
+        "label": "Rock Creek Trail",
+        "tier": "signature",
+        "color": "#facc15",
+        "patterns": ("rock creek",),
+    },
+    {
+        "slug": "big_dry_creek",
+        "label": "Big Dry Creek Trail",
+        "tier": "signature",
+        "color": "#e879f9",
+        "patterns": ("big dry creek",),
+    },
+    {
+        "slug": "lobo_trail",
+        "label": "LoBo Trail",
+        "tier": "signature",
+        "color": "#10b981",
+        "patterns": ("longmont to boulder", "longmont-to-boulder", "lobo"),
+    },
+    {
+        "slug": "farmers_highline",
+        "label": "Farmers' High Line Canal Trail",
+        "tier": "signature",
+        "color": "#f87171",
+        "patterns": ("farmers' high line", "farmers high line", "high line canal"),
+    },
+)
+
+BIKE_ROUTE_FEATURED_BY_SLUG = {spec["slug"]: spec for spec in BIKE_ROUTE_FEATURED_SPECS}
+
+OFFICIAL_LOOP_GEOJSON_SPECS = (
+    ("b180", "official_loops/b180.json", "official_b180.json"),
+    ("b360", "official_loops/b360.json", "official_b360.json"),
+)
+
+_BIKE_ROUTE_GENERIC_LABELS = {
+    "",
+    "unnamed",
+    "unnamed path",
+    "unnamed route",
+    "unnamed street",
+    "unnamed broomfield trail",
+    "broomfield bike lane",
+    "broomfield on-street bike lane",
+    "broomfield multi-use path",
+    "broomfield soft surface trail",
+    "broomfield trail links",
+    "neighborhood trail",
+    "neighborhood trail connection",
+    "boulder county multi-use path",
+    "boulder county soft surface trail",
+    "boulder multi-use path",
+    "boulder soft surface trail",
+    "arvada multi-use path",
+    "arvada soft surface trail",
+    "lafayette multi-use path",
+    "lafayette soft surface trail",
+    "louisville multi-use path",
+    "louisville soft surface trail",
+    "westminster multi-use path",
+    "westminster soft surface trail",
+    "superior multi-use path",
+    "superior soft surface trail",
+    "erie multi-use path",
+    "erie soft surface trail",
+    "jeffco soft surface trail",
+    "drcog bikeway",
+    "cotrex trail",
+    "access",
+    "other",
+    "connecting sidewalk",
+    "do not add to sea",
+    "rt12",
+    "equestrian",
+    "golf cart path",
+    "field",
+}
+
+_BIKE_ROUTE_ACRONYMS = {"us": "US", "sh": "SH", "co": "CO", "lobo": "LoBo", "nw": "NW", "ne": "NE", "sw": "SW", "se": "SE"}
+
+
+def _format_bike_route_label(raw_name):
+    """Return a clean title-cased label for map display, or '' for generic/placeholder names."""
+    text = " ".join(str(raw_name or "").strip().split())
+    if not text:
+        return ""
+    low = text.lower()
+    if low in _BIKE_ROUTE_GENERIC_LABELS:
+        return ""
+    if any(low.endswith(suffix) for suffix in (" multi-use path", " soft surface trail", " bike lane")) and any(
+        low.startswith(prefix) for prefix in ("broomfield ", "boulder ", "lafayette ", "louisville ", "westminster ", "arvada ", "superior ", "erie ", "jeffco ")
+    ):
+        return ""
+    if text == text.upper():
+        words = []
+        for tok in text.split(" "):
+            tlow = tok.lower()
+            if tlow in _BIKE_ROUTE_ACRONYMS:
+                words.append(_BIKE_ROUTE_ACRONYMS[tlow])
+            elif "-" in tok:
+                words.append("-".join(_BIKE_ROUTE_ACRONYMS.get(p.lower(), p.capitalize()) for p in tok.split("-")))
+            else:
+                words.append(tok.capitalize())
+        return " ".join(words)
+    return text
+
+
+def match_featured_bike_route(name):
+    """Match a trail/route name to a curated featured loop or signature regional trail spec."""
+    low = " ".join(str(name or "").strip().lower().split())
+    if not low or low in _BIKE_ROUTE_GENERIC_LABELS or low.startswith("unnamed "):
+        return None
+    for spec in BIKE_ROUTE_FEATURED_SPECS:
+        for pattern in spec["patterns"]:
+            if pattern in low:
+                return spec
+    return None
 
 BIKE_ROUTE_FACILITY_CATEGORY = {
     facility_type: category
@@ -2386,7 +2580,9 @@ def grouped_bike_route_geojson(features):
     for feature in features:
         properties = feature.get("properties", {})
         facility_type = properties.get("FACILITYTYPE") or "Other"
-        category = bike_route_display_category(facility_type)
+        category = properties.get("route_category") or bike_route_display_category(facility_type)
+        if category not in grouped_paths:
+            category = "other"
         paths = bike_route_geometry_paths(feature.get("geometry"))
         valid_paths = [path for path in paths if isinstance(path, list) and len(path) >= 2]
         if not valid_paths:
@@ -2431,7 +2627,8 @@ def grouped_bike_route_geojson(features):
 
 BIKE_ROUTE_ONSTREET_CATEGORIES = {"lanes", "protected", "designated"}
 BIKE_ROUTE_EXCLUDED_CITY_PATH_TYPES = {"Sidewalk", "Pedestrian Path"}
-BIKE_ROUTE_DEDUPE_PATHS_RADIUS_M = 14.0
+BIKE_ROUTE_DEDUPE_PATHS_RADIUS_M = 10.0
+BIKE_ROUTE_DEDUPE_PATHS_MIN_ALIGNMENT = 0.72
 BIKE_ROUTE_DEDUPE_ONSTREET_RADIUS_M = 25.0
 BIKE_ROUTE_DEDUPE_SIDEWALK_RADIUS_M = 6.0
 BIKE_ROUTE_DEDUPE_SAMPLE_STEP_M = 10.0
@@ -2439,8 +2636,87 @@ BIKE_ROUTE_DEDUPE_MIN_SUPPRESS_M = 22.0
 BIKE_ROUTE_DEDUPE_MIN_KEEP_M = 15.0
 
 
+class _NamedTrailSpatialGrid:
+    """Spatial index of named/featured trails for enriching unnamed higher-priority city segments."""
+
+    def __init__(self, cell_deg=0.00045):
+        self.cell_deg = cell_deg
+        self.inv_cell = 1.0 / cell_deg
+        self.cells = {}
+
+    def add_line(self, line, label_name, featured_spec, step_m=15.0):
+        if not line or len(line) < 2 or (not label_name and not featured_spec):
+            return
+        cos_lat = math.cos(math.radians(float(line[0][1])))
+        scale_x = 111320.0 * cos_lat
+        inv_cell = self.inv_cell
+        cells = self.cells
+        entry = (label_name, featured_spec)
+        for a, b in zip(line, line[1:]):
+            ax, ay = float(a[0]), float(a[1])
+            bx, by = float(b[0]), float(b[1])
+            dist = math.hypot((bx - ax) * scale_x, (by - ay) * 111320.0)
+            steps = max(1, int(math.ceil(dist / step_m)))
+            for k in range(steps + 1):
+                t = k / steps
+                x = ax + (bx - ax) * t
+                y = ay + (by - ay) * t
+                key = (int(math.floor(x * inv_cell)), int(math.floor(y * inv_cell)))
+                bucket = cells.get(key)
+                if bucket is None:
+                    cells[key] = [(x, y, entry)]
+                else:
+                    bucket.append((x, y, entry))
+
+    def lookup_line(self, line, radius_m=14.0):
+        if not self.cells or not line or len(line) < 2:
+            return None, None
+        cos_lat = math.cos(math.radians(float(line[0][1])))
+        scale_x = 111320.0 * cos_lat
+        r_lat = radius_m / 111320.0
+        r_lon = radius_m / scale_x if scale_x > 0 else r_lat
+        r2 = radius_m * radius_m
+        inv_cell = self.inv_cell
+        cells = self.cells
+
+        # Probe interior points along the polyline (avoiding endpoints that merely touch a T-junction)
+        n = len(line)
+        if n == 2:
+            sample_pts = [((float(line[0][0]) + float(line[1][0])) * 0.5, (float(line[0][1]) + float(line[1][1])) * 0.5)]
+        else:
+            sample_indices = sorted({max(1, n // 4), n // 2, min(n - 2, (3 * n) // 4)})
+            sample_pts = [(float(line[idx][0]), float(line[idx][1])) for idx in sample_indices]
+        best_featured = None
+        best_label = None
+        best_dist2 = r2 + 1.0
+
+        for lon, lat in sample_pts:
+            cx0 = int(math.floor((lon - r_lon) * inv_cell))
+            cx1 = int(math.floor((lon + r_lon) * inv_cell))
+            cy0 = int(math.floor((lat - r_lat) * inv_cell))
+            cy1 = int(math.floor((lat + r_lat) * inv_cell))
+            for cx in range(cx0, cx1 + 1):
+                for cy in range(cy0, cy1 + 1):
+                    pts = cells.get((cx, cy))
+                    if not pts:
+                        continue
+                    for px, py, (lbl, feat_spec) in pts:
+                        dx = (px - lon) * scale_x
+                        dy = (py - lat) * 111320.0
+                        d2 = dx * dx + dy * dy
+                        if d2 <= r2:
+                            if feat_spec is not None and (best_featured is None or d2 < best_dist2):
+                                best_featured = feat_spec
+                                best_label = feat_spec["label"]
+                                best_dist2 = d2
+                            elif best_featured is None and lbl and d2 < best_dist2:
+                                best_label = lbl
+                                best_dist2 = d2
+        return best_label, best_featured
+
+
 class _BikeRouteSpatialGrid:
-    """Lightweight uniform lat/lon grid for priority-aware polyline deduplication."""
+    """Lightweight uniform lat/lon grid with tangent vectors for priority-aware polyline deduplication."""
 
     def __init__(self, cell_deg=0.00035):
         self.cell_deg = cell_deg
@@ -2457,7 +2733,10 @@ class _BikeRouteSpatialGrid:
         for a, b in zip(line, line[1:]):
             ax, ay = float(a[0]), float(a[1])
             bx, by = float(b[0]), float(b[1])
-            dist = math.hypot((bx - ax) * scale_x, (by - ay) * 111320.0)
+            dx_m = (bx - ax) * scale_x
+            dy_m = (by - ay) * 111320.0
+            dist = math.hypot(dx_m, dy_m)
+            tx, ty = (dx_m / dist, dy_m / dist) if dist > 1e-6 else (0.0, 0.0)
             steps = max(1, int(math.ceil(dist / step_m)))
             for k in range(steps + 1):
                 t = k / steps
@@ -2466,11 +2745,11 @@ class _BikeRouteSpatialGrid:
                 key = (int(math.floor(x * inv_cell)), int(math.floor(y * inv_cell)))
                 bucket = cells.get(key)
                 if bucket is None:
-                    cells[key] = [(x, y)]
+                    cells[key] = [(x, y, tx, ty)]
                 else:
-                    bucket.append((x, y))
+                    bucket.append((x, y, tx, ty))
 
-    def has_point_within(self, lon, lat, radius_m, cos_lat):
+    def has_point_within(self, lon, lat, radius_m, cos_lat, tx=None, ty=None, min_alignment=0.0):
         if not self.cells:
             return False
         scale_x = 111320.0 * cos_lat
@@ -2482,17 +2761,21 @@ class _BikeRouteSpatialGrid:
         cy0 = int(math.floor((lat - r_lat) * inv_cell))
         cy1 = int(math.floor((lat + r_lat) * inv_cell))
         r2 = radius_m * radius_m
+        check_align = min_alignment > 0.0 and tx is not None and ty is not None
         cells = self.cells
         for cx in range(cx0, cx1 + 1):
             for cy in range(cy0, cy1 + 1):
                 pts = cells.get((cx, cy))
                 if not pts:
                     continue
-                for px, py in pts:
+                for px, py, ptx, pty in pts:
                     dx = (px - lon) * scale_x
                     dy = (py - lat) * 111320.0
                     if dx * dx + dy * dy <= r2:
-                        return True
+                        if not check_align or (ptx == 0.0 and pty == 0.0):
+                            return True
+                        if abs(tx * ptx + ty * pty) >= min_alignment:
+                            return True
         return False
 
 
@@ -2503,11 +2786,13 @@ def _clip_line_against_grid(
     sample_step_m=BIKE_ROUTE_DEDUPE_SAMPLE_STEP_M,
     min_suppress_m=BIKE_ROUTE_DEDUPE_MIN_SUPPRESS_M,
     min_keep_m=BIKE_ROUTE_DEDUPE_MIN_KEEP_M,
+    min_alignment=0.0,
 ):
     """Clip portions of `line` covered within `radius_m` by higher-priority `grid`.
 
-    Short covered touches (< `min_suppress_m`) adjacent to uncovered stretches are preserved
-    so T-junctions and perpendicular crossings stay cleanly connected.
+    When `min_alignment > 0`, only segments roughly parallel (`|dot(t1, t2)| >= min_alignment`)
+    to the higher-priority geometry are treated as duplicates, preserving switchback curves,
+    angled approaches, and T-junctions.
     """
     if not line or len(line) < 2 or not grid.cells:
         return [line] if line and len(line) >= 2 else []
@@ -2517,20 +2802,33 @@ def _clip_line_against_grid(
 
     sub_pts = [[float(line[0][0]), float(line[0][1])]]
     seg_lens = []
+    seg_dirs = []
     for a, b in zip(line, line[1:]):
         ax, ay = float(a[0]), float(a[1])
         bx, by = float(b[0]), float(b[1])
-        dist = math.hypot((bx - ax) * scale_x, (by - ay) * 111320.0)
+        dx_m = (bx - ax) * scale_x
+        dy_m = (by - ay) * 111320.0
+        dist = math.hypot(dx_m, dy_m)
+        tx, ty = (dx_m / dist, dy_m / dist) if dist > 1e-6 else (0.0, 0.0)
         n = max(1, int(math.ceil(dist / sample_step_m)))
         step_len = dist / n
         for k in range(1, n + 1):
             t = k / n
             sub_pts.append([ax + (bx - ax) * t, ay + (by - ay) * t])
             seg_lens.append(step_len)
+            seg_dirs.append((tx, ty))
 
     covered = [
-        grid.has_point_within(0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), radius_m, cos_lat)
-        for a, b in zip(sub_pts, sub_pts[1:])
+        grid.has_point_within(
+            0.5 * (a[0] + b[0]),
+            0.5 * (a[1] + b[1]),
+            radius_m,
+            cos_lat,
+            tx=d[0],
+            ty=d[1],
+            min_alignment=min_alignment,
+        )
+        for a, b, d in zip(sub_pts, sub_pts[1:], seg_dirs)
     ]
     if all(covered):
         return []
@@ -2578,7 +2876,7 @@ def _clip_line_against_grid(
 
 
 def _deduplicate_bike_route_candidates(candidates, city_sidewalk_grid):
-    """Suppress lower-priority overlapping GIS segments while preserving unique coverage."""
+    """Suppress lower-priority overlapping GIS segments while preserving unique coverage and curves."""
     onstreet_grid = _BikeRouteSpatialGrid()
     paths_grid = _BikeRouteSpatialGrid()
     kept = []
@@ -2595,7 +2893,12 @@ def _deduplicate_bike_route_candidates(candidates, city_sidewalk_grid):
 
             if category == "paths":
                 surviving = (
-                    _clip_line_against_grid(line, paths_grid, BIKE_ROUTE_DEDUPE_PATHS_RADIUS_M)
+                    _clip_line_against_grid(
+                        line,
+                        paths_grid,
+                        BIKE_ROUTE_DEDUPE_PATHS_RADIUS_M,
+                        min_alignment=BIKE_ROUTE_DEDUPE_PATHS_MIN_ALIGNMENT,
+                    )
                     if paths_grid.cells
                     else [line]
                 )
@@ -2607,6 +2910,7 @@ def _deduplicate_bike_route_candidates(candidates, city_sidewalk_grid):
                                 seg,
                                 city_sidewalk_grid,
                                 BIKE_ROUTE_DEDUPE_SIDEWALK_RADIUS_M,
+                                min_alignment=BIKE_ROUTE_DEDUPE_PATHS_MIN_ALIGNMENT,
                             )
                         )
                     surviving = filtered
@@ -2643,14 +2947,72 @@ def _clean_bike_route_name(*candidates, fallback="Unnamed Route"):
     return fallback
 
 
-def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=True):
-    """Load, priority-deduplicate, and filter official bike routes data into a display FeatureCollection."""
+def _load_official_loop_candidates(config):
+    """Load curated official municipal loop GeoJSON overlays (e.g. Boulder B-180 & B-360)."""
+    bbox = config.get("bbox")
+    loop_candidates = []
+    backend_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.dirname(backend_dir)
+    for slug, backend_rel, frontend_rel in OFFICIAL_LOOP_GEOJSON_SPECS:
+        spec = BIKE_ROUTE_FEATURED_BY_SLUG.get(slug)
+        if not spec:
+            continue
+        path = None
+        for candidate_path in (
+            os.path.join(backend_dir, backend_rel),
+            os.path.join(repo_root, "frontend", frontend_rel),
+        ):
+            if os.path.exists(candidate_path):
+                path = candidate_path
+                break
+        if not path:
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            for feat in data.get("features", []):
+                geom = feat.get("geometry")
+                for line in bike_route_geometry_paths(geom):
+                    if not isinstance(line, list) or len(line) < 2:
+                        continue
+                    if bbox and len(bbox) == 4:
+                        south, west, north, east = bbox
+                        if not any(
+                            len(pt) >= 2 and west <= float(pt[0]) <= east and south <= float(pt[1]) <= north
+                            for pt in line
+                        ):
+                            continue
+                    loop_candidates.append({
+                        "eff_priority": 5,
+                        "category": "featured",
+                        "facility_type": "Official Loop",
+                        "path_subtype": "",
+                        "name": spec["label"],
+                        "label_name": spec["label"],
+                        "featured_route": spec["slug"],
+                        "featured_tier": spec["tier"],
+                        "featured_color": spec["color"],
+                        "line": [[float(pt[0]), float(pt[1])] for pt in line if len(pt) >= 2],
+                    })
+        except Exception as exc:
+            print(f"Error loading official loop {slug} ({os.path.basename(path)}): {exc}")
+    return loop_candidates
+
+
+def build_bike_routes_geojson(
+    region_id=UNIFIED_GRAPH_ID,
+    simplify=True,
+    store=True,
+    include_official_loops=True,
+):
+    """Load, priority-deduplicate, and enrich official bike routes data into a display FeatureCollection."""
     layer_type = "grouped display" if simplify else "full-detail"
     print(f"Compiling {layer_type} official bike routes GeoJSON for {region_id}...")
 
     config = get_region_config(region_id)
     candidates = []
     city_sidewalk_grid = _BikeRouteSpatialGrid()
+    named_trail_grid = _NamedTrailSpatialGrid()
 
     # 1. Process bike stress data (on-street network)
     allowed_stress_types = {
@@ -2676,21 +3038,45 @@ def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=T
                 if not geom or geom.get("type") not in ["LineString", "MultiLineString"]:
                     continue
                 priority = int(props.get("SOURCE_PRIORITY") or 20)
+                source_region = str(props.get("SOURCE_REGION") or "").strip().lower()
                 category = bike_route_display_category(fac_type)
+
+                # Prefer clean single road-centerline bike lanes (Boulder city GIS = 10, DRCOG BFI = 12)
+                # over Broomfield's incomplete curb-edge Bike_Lanes (20), while letting Broomfield fill
+                # any roads DRCOG doesn't cover.
+                if category == "lanes":
+                    if source_region == "drcog":
+                        eff_priority = 12
+                    elif source_region == "broomfield":
+                        eff_priority = 20
+                    elif source_region == "boulder_county":
+                        eff_priority = 25
+                    else:
+                        eff_priority = priority
+                else:
+                    eff_priority = priority
+
                 name = _clean_bike_route_name(props.get("STREETNAME"), props.get("NAME"), fallback="Unnamed Street")
+                label_name = _format_bike_route_label(name)
+                featured = match_featured_bike_route(name)
                 for line in bike_route_geometry_paths(geom):
                     if isinstance(line, list) and len(line) >= 2:
                         candidates.append({
-                            "eff_priority": priority,
+                            "eff_priority": eff_priority,
                             "category": category,
                             "facility_type": fac_type,
+                            "path_subtype": "",
                             "name": name,
+                            "label_name": featured["label"] if featured else label_name,
+                            "featured_route": featured["slug"] if featured else "",
+                            "featured_tier": featured["tier"] if featured else "",
+                            "featured_color": featured["color"] if featured else "",
                             "line": line,
                         })
         except Exception as e:
             print(f"Error compiling stress routes for {region_id} ({os.path.basename(stress_file)}): {e}")
 
-    # 2. Process off-street data (plus city-level excluded sidewalk mask)
+    # 2. Process off-street data (plus true pedestrian sidewalk mask and high-zoom crosswalk connectors)
     allowed_offstreet_types = {
         "Multi-Use Path",
         "Bike Park Path",
@@ -2710,48 +3096,138 @@ def build_bike_routes_geojson(region_id=UNIFIED_GRAPH_ID, simplify=True, store=T
                 if not geom or geom.get("type") not in ["LineString", "MultiLineString"]:
                     continue
                 priority = int(props.get("SOURCE_PRIORITY") or 20)
-                if priority <= 10 and fac_type in BIKE_ROUTE_EXCLUDED_CITY_PATH_TYPES:
+                source_region = str(props.get("SOURCE_REGION") or "").strip().lower()
+                source_trail_type = str(props.get("SOURCE_TRAIL_TYPE") or "").strip().lower()
+                source_bat_type = str(props.get("SOURCE_BAT_TRAILTYPE") or "").strip().lower()
+                source_class = str(props.get("SOURCE_CLASS") or "").strip().lower()
+
+                # Broomfield's Detached Sidewalk features have BAT_TRAILTYPE="Trail" & BAT_BIKE="Yes"
+                # (including Broomfield Trail, Lake Link Trail, North Community Trail, etc.).
+                # Keep them as Sidepath routes instead of masking them out as pedestrian sidewalks.
+                is_city_sidepath = (
+                    fac_type == "Sidewalk"
+                    and (source_trail_type == "detached sidewalk" or source_bat_type == "trail")
+                )
+                is_crosswalk_connector = (
+                    fac_type == "Pedestrian Path"
+                    and source_trail_type == "cross-walk"
+                )
+
+                if priority <= 10 and fac_type in BIKE_ROUTE_EXCLUDED_CITY_PATH_TYPES and not is_city_sidepath and not is_crosswalk_connector:
                     for line in bike_route_geometry_paths(geom):
                         if isinstance(line, list) and len(line) >= 2:
                             city_sidewalk_grid.add_line(line)
                     continue
-                if fac_type not in allowed_offstreet_types:
+
+                if not is_city_sidepath and not is_crosswalk_connector and fac_type not in allowed_offstreet_types:
                     continue
-                category = bike_route_display_category(fac_type)
-                # Dedicated city on-street bike lane layers (priority 10) take precedence over
-                # on-street bike lane copies duplicated inside trails layers (sub-priority 15).
-                eff_priority = 15 if (priority <= 10 and category != "paths") else priority
+
+                if is_crosswalk_connector:
+                    category = "connectors"
+                    eff_fac_type = "Trail Crosswalk"
+                    path_subtype = "crosswalk"
+                    eff_priority = priority
+                elif is_city_sidepath:
+                    category = "paths"
+                    eff_fac_type = "Sidepath"
+                    path_subtype = "sidepath"
+                    eff_priority = priority
+                else:
+                    eff_fac_type = fac_type
+                    category = bike_route_display_category(fac_type)
+                    if category == "paths":
+                        if fac_type == "Soft Surface Trail":
+                            path_subtype = "soft"
+                        elif source_class == "sidepath":
+                            path_subtype = "sidepath"
+                        else:
+                            path_subtype = "paved"
+                    else:
+                        path_subtype = ""
+
+                    if category != "paths":
+                        if source_region == "broomfield":
+                            eff_priority = 22
+                        elif priority <= 10:
+                            # Dedicated city Bike_Lanes (10) take precedence over duplicated
+                            # bike lanes inside city Trails layers (15).
+                            eff_priority = 15
+                        else:
+                            eff_priority = priority
+                    else:
+                        eff_priority = priority
+
                 name = _clean_bike_route_name(props.get("NAME"), props.get("STREETNAME"), fallback="Unnamed Path")
+                label_name = _format_bike_route_label(name)
+                featured = match_featured_bike_route(name) if category == "paths" else None
+
                 for line in bike_route_geometry_paths(geom):
                     if isinstance(line, list) and len(line) >= 2:
+                        if category == "paths" and (label_name or featured):
+                            named_trail_grid.add_line(line, label_name, featured)
                         candidates.append({
                             "eff_priority": eff_priority,
                             "category": category,
-                            "facility_type": fac_type,
+                            "facility_type": eff_fac_type,
+                            "path_subtype": path_subtype,
                             "name": name,
+                            "label_name": featured["label"] if featured else label_name,
+                            "featured_route": featured["slug"] if featured else "",
+                            "featured_tier": featured["tier"] if featured else "",
+                            "featured_color": featured["color"] if featured else "",
                             "line": line,
                         })
         except Exception as e:
             print(f"Error compiling off-street routes for {region_id} ({os.path.basename(offstreet_file)}): {e}")
 
-    deduped = _deduplicate_bike_route_candidates(candidates, city_sidewalk_grid)
+    deduped = _deduplicate_bike_route_candidates(
+        candidates,
+        city_sidewalk_grid,
+    )
+
+    # Enrich unnamed/generic surviving paths with overlapping DRCOG/County trail names & featured status
+    if named_trail_grid.cells:
+        for item in deduped:
+            if item["category"] != "paths":
+                continue
+            if item["label_name"]:
+                continue
+            enriched_label, enriched_featured = named_trail_grid.lookup_line(item["line"])
+            if enriched_featured:
+                item["featured_route"] = enriched_featured["slug"]
+                item["featured_tier"] = enriched_featured["tier"]
+                item["featured_color"] = enriched_featured["color"]
+                item["label_name"] = enriched_featured["label"]
+                item["name"] = enriched_featured["label"]
+            elif enriched_label:
+                item["label_name"] = enriched_label
+                item["name"] = enriched_label
+
+    if include_official_loops:
+        deduped.extend(_load_official_loop_candidates(config))
 
     features = []
     for item in deduped:
         coords = simplify_bike_route_line(item["line"]) if simplify else item["line"]
         if len(coords) < 2:
             continue
+        props_out = {
+            "route_category": item["category"],
+            "FACILITYTYPE": item["facility_type"],
+            "name": item["name"],
+            "path_subtype": item.get("path_subtype", ""),
+            "label_name": item.get("label_name", ""),
+            "featured_route": item.get("featured_route", ""),
+            "featured_tier": item.get("featured_tier", ""),
+            "featured_color": item.get("featured_color", ""),
+        }
         features.append({
             "type": "Feature",
             "geometry": {
                 "type": "LineString",
                 "coordinates": coords,
             },
-            "properties": {
-                "route_category": item["category"],
-                "FACILITYTYPE": item["facility_type"],
-                "name": item["name"],
-            },
+            "properties": props_out,
         })
 
     if simplify:
@@ -3438,17 +3914,22 @@ def get_golden_routes():
                 "region": UNIFIED_GRAPH_ID,
             })
 
-    bike_routes_geojson = bike_routes_geojson_by_region.get(UNIFIED_GRAPH_ID)
-    if isinstance(bike_routes_geojson, str):
-        try:
-            bike_routes_geojson = json.loads(bike_routes_geojson)
-        except Exception:
-            bike_routes_geojson = None
+    full_geojson = _get_cached_full_bike_routes(UNIFIED_GRAPH_ID)
     layer_inspections_out = [
-        evaluate_golden_layer_inspection(spec, bike_routes_geojson)
+        evaluate_golden_layer_inspection(spec, full_geojson)
         for spec in GOLDEN_LAYER_INSPECTIONS
     ]
     layer_passed = sum(1 for item in layer_inspections_out if item["status"] == "PASS")
+
+    featured_routes_legend = [
+        {
+            "slug": spec["slug"],
+            "label": spec["label"],
+            "tier": spec["tier"],
+            "color": spec["color"],
+        }
+        for spec in BIKE_ROUTE_FEATURED_SPECS
+    ]
 
     duration_ms = round((time.monotonic() - started) * 1000.0, 1)
     return jsonify({
@@ -3467,6 +3948,7 @@ def get_golden_routes():
         },
         "infra_colors": GOLDEN_INFRA_COLORS,
         "official_layer_colors": GOLDEN_OFFICIAL_LAYER_COLORS,
+        "featured_routes_legend": featured_routes_legend,
         "weights_defaults": DEFAULT_WEIGHTS,
         "weights_applied": base_weights,
         "weights_metadata": WEIGHTS_METADATA,
@@ -4155,6 +4637,21 @@ def _build_cached_json_response(payload_str, etag, cache_control):
     return Response(payload_str, mimetype="application/json", headers=headers)
 
 
+_bike_routes_full_cache = {}
+_bike_routes_full_cache_lock = threading.Lock()
+
+
+def _get_cached_full_bike_routes(region_id):
+    with _bike_routes_full_cache_lock:
+        cached = _bike_routes_full_cache.get(region_id)
+    if cached is not None:
+        return cached
+    built = build_bike_routes_geojson(region_id, simplify=False, store=False)
+    with _bike_routes_full_cache_lock:
+        _bike_routes_full_cache[region_id] = built
+    return built
+
+
 @app.route("/api/bike-routes", methods=["GET"])
 def get_bike_routes():
     """API endpoint to get the compiled, lightweight official bike routes GeoJSON for the unified network."""
@@ -4165,7 +4662,8 @@ def get_bike_routes():
 
     if detail == "full":
         target = UNIFIED_GRAPH_ID if UNIFIED_GRAPH_ID in bike_routes_geojson_by_region else region_id
-        payload = json.dumps(build_bike_routes_geojson(target, simplify=False, store=False), separators=(",", ":"))
+        full_geojson = _get_cached_full_bike_routes(target)
+        payload = json.dumps(full_geojson, separators=(",", ":"))
         return _build_cached_json_response(payload, _compute_payload_etag(payload), BIKE_ROUTES_FULL_CACHE_CONTROL)
 
     geojson = bike_routes_geojson_by_region.get(region_id) or bike_routes_geojson_by_region.get(UNIFIED_GRAPH_ID)

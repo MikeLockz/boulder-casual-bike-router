@@ -149,9 +149,17 @@ private final class DraggablePinAnnotationView: MLNAnnotationView {
 struct MapLibreMapView: UIViewRepresentable {
     static let bikeRouteLayerIDs: Set<String> = [
         "bike-routes-designated",
+        "bike-routes-lanes-casing",
         "bike-routes-lanes",
         "bike-routes-protected",
-        "bike-routes-paths"
+        "bike-routes-connectors",
+        "bike-routes-soft-trails",
+        "bike-routes-sidepaths",
+        "bike-routes-paths",
+        "bike-routes-featured-halo",
+        "bike-routes-featured",
+        "bike-routes-featured-labels",
+        "bike-routes-labels"
     ]
 
     @Binding var cameraPosition: MapCameraPosition

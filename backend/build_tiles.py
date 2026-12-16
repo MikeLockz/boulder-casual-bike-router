@@ -16,7 +16,7 @@ if BACKEND_DIR not in sys.path:
 DEFAULT_OUTPUT_PATH = os.path.join(BACKEND_DIR, "bike-routes.pmtiles")
 DEFAULT_LAYER_NAME = "bike_routes"
 DEFAULT_MIN_ZOOM = 8
-DEFAULT_MAX_ZOOM = 14
+DEFAULT_MAX_ZOOM = 15
 
 
 def export_bike_routes_geojson(region_id=None, output_path=None):

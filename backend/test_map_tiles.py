@@ -272,13 +272,27 @@ class MapTilesEndpointTests(unittest.TestCase):
         self.assertEqual(resp_style.status_code, 200)
 
     def test_styles_dark_and_daylight_schema_and_layer_ordering(self):
-        expected_colors = {
-            "bike-routes-designated": "#c084fc",
-            "bike-routes-lanes": "#60a5fa",
-            "bike-routes-protected": "#6366f1",
-            "bike-routes-paths": "#38bdf8",
+        expected_colors_by_theme = {
+            "dark": {
+                "bike-routes-designated": "#c084fc",
+                "bike-routes-lanes": "#60a5fa",
+                "bike-routes-protected": "#6366f1",
+                "bike-routes-paths": "#38bdf8",
+                "bike-routes-sidepaths": "#22d3ee",
+                "bike-routes-soft-trails": "#e2b07e",
+                "bike-routes-connectors": "#38bdf8",
+            },
+            "daylight": {
+                "bike-routes-designated": "#9333ea",
+                "bike-routes-lanes": "#2563eb",
+                "bike-routes-protected": "#4f46e5",
+                "bike-routes-paths": "#0284c7",
+                "bike-routes-sidepaths": "#0891b2",
+                "bike-routes-soft-trails": "#b45309",
+                "bike-routes-connectors": "#0284c7",
+            },
         }
-        for theme in ("dark", "daylight"):
+        for theme, expected_colors in expected_colors_by_theme.items():
             resp = self.client.get(
                 f"/map-styles/{theme}.json",
                 headers={"Host": "localhost:8081", "X-Forwarded-Proto": "http"},
@@ -305,14 +319,15 @@ class MapTilesEndpointTests(unittest.TestCase):
             layers = style["layers"]
             layer_ids = [l["id"] for l in layers]
             bike_indices = []
-            for lid, expected_color in expected_colors.items():
+            for lid in map_tiles.BIKE_ROUTES_LAYER_IDS:
                 self.assertIn(lid, layer_ids)
                 idx = layer_ids.index(lid)
                 bike_indices.append(idx)
                 layer = layers[idx]
                 self.assertEqual(layer["source"], "bike-routes")
                 self.assertEqual(layer["source-layer"], "bike_routes")
-                self.assertEqual(layer["paint"]["line-color"], expected_color)
+                if lid in expected_colors:
+                    self.assertEqual(layer["paint"]["line-color"], expected_colors[lid])
 
             # Verify bike layers are above roads and below street/place labels
             road_idx = max(
