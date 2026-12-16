@@ -48,8 +48,21 @@ struct MainMapView: View {
 
     private enum SearchField { case start, destination }
 
+    private var hudLayoutState: MapHUDLayoutState {
+        MapHUDLayoutState(
+            hasSelectedHistoryRoute: viewModel.selectedHistoryRoute != nil,
+            isSelectingHomeLocation: viewModel.isSelectingHomeLocation,
+            hasMapSelectionMode: mapSelectionMode != nil,
+            isSearchExpanded: isSearchExpanded,
+            isKeyboardVisible: keyboardHeight > 0,
+            hasFocusedSearchField: focusedField != nil,
+            hasInspectedBikeRoute: inspectedBikeRoute != nil,
+            hasRouteResponse: viewModel.routeResponse != nil
+        )
+    }
+
     private var shouldHideRouteOverviewForSearch: Bool {
-        keyboardHeight > 0 && focusedField != nil
+        hudLayoutState.shouldHideRouteOverviewForSearch
     }
 
     var body: some View {
@@ -60,6 +73,29 @@ struct MainMapView: View {
 
             // 2. Map HUD / UI Controls when navigation is NOT active
             if !navigationManager.isActive {
+                // Bottom Map Controls + Bottom Card (stacked so controls sit cleanly above any visible card,
+                // and placed behind the top search/planner panel in Z-order).
+                VStack(alignment: .trailing, spacing: 12) {
+                    if !hudLayoutState.shouldHideFloatingMapControls {
+                        HStack {
+                            Spacer()
+                            mapFloatingControls
+                        }
+                        .padding(.trailing, 16)
+                        .padding(.bottom, hudLayoutState.floatingControlsBottomPadding)
+                        .transition(.opacity)
+                    }
+
+                    // Bottom Route Overview Card / Bike Route Inspection Pill
+                    if viewModel.isSelectingHomeLocation {
+                        homeSaveCard
+                    } else if let inspected = inspectedBikeRoute {
+                        inspectedBikeRouteCard(inspected)
+                    } else if !shouldHideRouteOverviewForSearch {
+                        routeOverviewCard
+                    }
+                }
+
                 // Top Search / Route Planner Bar
                 VStack {
                     if let historyRoute = viewModel.selectedHistoryRoute {
@@ -78,59 +114,6 @@ struct MainMapView: View {
                         collapsedSearchBar
                     }
                     Spacer()
-                }
-                
-                // Map Theme + Locate Me Buttons
-                VStack {
-                    HStack {
-                        Spacer()
-                        VStack(spacing: 12) {
-                            Button(action: {
-                                let next: MapTheme = viewModel.mapTheme == .dark ? .daylight : .dark
-                                viewModel.setMapTheme(next)
-                            }) {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.surfaceElevated.opacity(0.95))
-                                        .frame(width: 44, height: 44)
-                                        .shadow(radius: 4)
-                                        .overlay(Circle().stroke(Color.onSurfaceVariant.opacity(0.15), lineWidth: 1))
-
-                                    Image(systemName: viewModel.mapTheme == .dark ? "sun.max.fill" : "moon.fill")
-                                        .foregroundColor(.primaryMint)
-                                        .font(.title3)
-                                }
-                            }
-                            .accessibilityLabel(viewModel.mapTheme == .dark ? "Switch to Daylight map" : "Switch to Dark map")
-
-                            Button(action: locateUser) {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.surfaceElevated.opacity(0.95))
-                                        .frame(width: 44, height: 44)
-                                        .shadow(radius: 4)
-                                        .overlay(Circle().stroke(Color.onSurfaceVariant.opacity(0.15), lineWidth: 1))
-                                    
-                                    Image(systemName: "location.fill")
-                                        .foregroundColor(.primaryMint)
-                                        .font(.title3)
-                                }
-                            }
-                        }
-                        .padding(.trailing, 16)
-                        .padding(.bottom, viewModel.routeResponse != nil ? 140 : 40)
-                    }
-                }
-                
-                // Bottom Route Overview Card / Bike Route Inspection Pill
-                if viewModel.isSelectingHomeLocation {
-                    homeSaveCard
-                } else if let inspected = inspectedBikeRoute {
-                    inspectedBikeRouteCard(inspected)
-                } else {
-                    if !shouldHideRouteOverviewForSearch {
-                        routeOverviewCard
-                    }
                 }
             } else {
                 // 3. Navigation HUD Overlay
@@ -585,6 +568,43 @@ struct MainMapView: View {
 
     // MARK: - Helpers
 
+    private var mapFloatingControls: some View {
+        VStack(spacing: 12) {
+            Button(action: {
+                let next: MapTheme = viewModel.mapTheme == .dark ? .daylight : .dark
+                viewModel.setMapTheme(next)
+            }) {
+                ZStack {
+                    Circle()
+                        .fill(Color.surfaceElevated.opacity(0.95))
+                        .frame(width: 44, height: 44)
+                        .shadow(radius: 4)
+                        .overlay(Circle().stroke(Color.onSurfaceVariant.opacity(0.15), lineWidth: 1))
+
+                    Image(systemName: viewModel.mapTheme == .dark ? "sun.max.fill" : "moon.fill")
+                        .foregroundColor(.primaryMint)
+                        .font(.title3)
+                }
+            }
+            .accessibilityLabel(viewModel.mapTheme == .dark ? "Switch to Daylight map" : "Switch to Dark map")
+
+            Button(action: locateUser) {
+                ZStack {
+                    Circle()
+                        .fill(Color.surfaceElevated.opacity(0.95))
+                        .frame(width: 44, height: 44)
+                        .shadow(radius: 4)
+                        .overlay(Circle().stroke(Color.onSurfaceVariant.opacity(0.15), lineWidth: 1))
+
+                    Image(systemName: "location.fill")
+                        .foregroundColor(.primaryMint)
+                        .font(.title3)
+                }
+            }
+            .accessibilityLabel("Center on current location")
+        }
+    }
+
     private func markerView(color: Color) -> some View {
         Image(systemName: "mappin.circle.fill")
             .font(.title)
@@ -865,6 +885,7 @@ struct MainMapView: View {
                         Image(systemName: "mappin.and.ellipse")
                             .foregroundColor(mapSelectionMode == .end ? .mintGlow : .onSurfaceVariant)
                     }
+                    .accessibilityLabel("Choose destination on map")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -1397,6 +1418,41 @@ struct MainMapView: View {
     private func coordinateDistance(_ a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> CLLocationDistance {
         CLLocation(latitude: a.latitude, longitude: a.longitude)
             .distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
+    }
+}
+
+// MARK: - HUD Layout State
+
+struct MapHUDLayoutState: Equatable {
+    let hasSelectedHistoryRoute: Bool
+    let isSelectingHomeLocation: Bool
+    let hasMapSelectionMode: Bool
+    let isSearchExpanded: Bool
+    let isKeyboardVisible: Bool
+    let hasFocusedSearchField: Bool
+    let hasInspectedBikeRoute: Bool
+    let hasRouteResponse: Bool
+
+    var isShowingRoutePlanningPanel: Bool {
+        !hasSelectedHistoryRoute && !isSelectingHomeLocation && !hasMapSelectionMode && isSearchExpanded
+    }
+
+    var shouldHideRouteOverviewForSearch: Bool {
+        isKeyboardVisible && hasFocusedSearchField
+    }
+
+    var shouldHideFloatingMapControls: Bool {
+        isShowingRoutePlanningPanel || isKeyboardVisible || hasFocusedSearchField
+    }
+
+    var hasVisibleBottomCard: Bool {
+        isSelectingHomeLocation
+            || hasInspectedBikeRoute
+            || (!shouldHideRouteOverviewForSearch && hasRouteResponse)
+    }
+
+    var floatingControlsBottomPadding: CGFloat {
+        hasVisibleBottomCard ? 0 : 40
     }
 }
 

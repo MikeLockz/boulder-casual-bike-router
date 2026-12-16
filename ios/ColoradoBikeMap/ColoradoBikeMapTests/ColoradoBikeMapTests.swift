@@ -297,4 +297,98 @@ struct ColoradoBikeMapTests {
         #expect(phase1.segments.first?.gradePct == 6.8)
     }
 
+    @Test func mapHUDLayoutHidesFloatingControlsWhenRoutePlannerOrKeyboardIsActive() {
+        // Default browsing: floating map controls visible with bottom clearance above attribution.
+        let browsing = MapHUDLayoutState(
+            hasSelectedHistoryRoute: false,
+            isSelectingHomeLocation: false,
+            hasMapSelectionMode: false,
+            isSearchExpanded: false,
+            isKeyboardVisible: false,
+            hasFocusedSearchField: false,
+            hasInspectedBikeRoute: false,
+            hasRouteResponse: false
+        )
+        #expect(browsing.shouldHideFloatingMapControls == false)
+        #expect(browsing.hasVisibleBottomCard == false)
+        #expect(browsing.floatingControlsBottomPadding == 40)
+
+        // Active route with search collapsed: floating controls stack cleanly above route card.
+        let activeRoute = MapHUDLayoutState(
+            hasSelectedHistoryRoute: false,
+            isSelectingHomeLocation: false,
+            hasMapSelectionMode: false,
+            isSearchExpanded: false,
+            isKeyboardVisible: false,
+            hasFocusedSearchField: false,
+            hasInspectedBikeRoute: false,
+            hasRouteResponse: true
+        )
+        #expect(activeRoute.shouldHideFloatingMapControls == false)
+        #expect(activeRoute.hasVisibleBottomCard == true)
+        #expect(activeRoute.floatingControlsBottomPadding == 0)
+
+        // Route planner open with keyboard & active route (the reported overlap case):
+        // hide both route overview and floating controls so destination pin button is unobstructed.
+        let plannerWithKeyboard = MapHUDLayoutState(
+            hasSelectedHistoryRoute: false,
+            isSelectingHomeLocation: false,
+            hasMapSelectionMode: false,
+            isSearchExpanded: true,
+            isKeyboardVisible: true,
+            hasFocusedSearchField: true,
+            hasInspectedBikeRoute: false,
+            hasRouteResponse: true
+        )
+        #expect(plannerWithKeyboard.isShowingRoutePlanningPanel == true)
+        #expect(plannerWithKeyboard.shouldHideRouteOverviewForSearch == true)
+        #expect(plannerWithKeyboard.shouldHideFloatingMapControls == true)
+        #expect(plannerWithKeyboard.hasVisibleBottomCard == false)
+
+        // Route planner open even after dismissing keyboard (e.g. playground dropdown):
+        // keep floating controls hidden so they never cover the panel or lists.
+        let plannerNoKeyboard = MapHUDLayoutState(
+            hasSelectedHistoryRoute: false,
+            isSelectingHomeLocation: false,
+            hasMapSelectionMode: false,
+            isSearchExpanded: true,
+            isKeyboardVisible: false,
+            hasFocusedSearchField: false,
+            hasInspectedBikeRoute: false,
+            hasRouteResponse: false
+        )
+        #expect(plannerNoKeyboard.isShowingRoutePlanningPanel == true)
+        #expect(plannerNoKeyboard.shouldHideFloatingMapControls == true)
+
+        // Tapping the destination pin button enters map selection mode:
+        // planner collapses to slim banner and floating controls return.
+        let mapPinSelection = MapHUDLayoutState(
+            hasSelectedHistoryRoute: false,
+            isSelectingHomeLocation: false,
+            hasMapSelectionMode: true,
+            isSearchExpanded: true,
+            isKeyboardVisible: false,
+            hasFocusedSearchField: false,
+            hasInspectedBikeRoute: false,
+            hasRouteResponse: false
+        )
+        #expect(mapPinSelection.isShowingRoutePlanningPanel == false)
+        #expect(mapPinSelection.shouldHideFloatingMapControls == false)
+
+        // Inspected bike route card or Home selection card lifts floating controls above the card.
+        let inspectedRoute = MapHUDLayoutState(
+            hasSelectedHistoryRoute: false,
+            isSelectingHomeLocation: false,
+            hasMapSelectionMode: false,
+            isSearchExpanded: false,
+            isKeyboardVisible: false,
+            hasFocusedSearchField: false,
+            hasInspectedBikeRoute: true,
+            hasRouteResponse: false
+        )
+        #expect(inspectedRoute.shouldHideFloatingMapControls == false)
+        #expect(inspectedRoute.hasVisibleBottomCard == true)
+        #expect(inspectedRoute.floatingControlsBottomPadding == 0)
+    }
+
 }

@@ -109,6 +109,51 @@ final class ColoradoBikeMapUITests: XCTestCase {
     }
 
     @MainActor
+    func testRoutePlannerDestinationPinIsNotObscuredByThemeButton() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let useLocationButton = app.buttons["Use My Current Location"]
+        if useLocationButton.waitForExistence(timeout: 3) {
+            useLocationButton.tap()
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let allowWhileUsing = springboard.buttons["Allow While Using App"]
+            let allowOnce = springboard.buttons["Allow Once"]
+            if allowWhileUsing.waitForExistence(timeout: 3) {
+                allowWhileUsing.tap()
+            } else if allowOnce.waitForExistence(timeout: 2) {
+                allowOnce.tap()
+            }
+        }
+
+        let openSearchButton = app.buttons["Open route search"]
+        XCTAssertTrue(openSearchButton.waitForExistence(timeout: 10))
+
+        // Theme toggle is visible while browsing the map
+        let daylightToggle = app.buttons["Switch to Daylight map"]
+        let darkToggle = app.buttons["Switch to Dark map"]
+        XCTAssertTrue(daylightToggle.waitForExistence(timeout: 5) || darkToggle.exists)
+
+        // Open Route Planner (which focuses Destination and brings up the keyboard)
+        openSearchButton.tap()
+
+        let destinationPinButton = app.buttons["Choose destination on map"]
+        XCTAssertTrue(destinationPinButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(destinationPinButton.isHittable)
+
+        // Floating theme button must not overlap or remain visible over the Route Planner
+        XCTAssertFalse(daylightToggle.exists)
+        XCTAssertFalse(darkToggle.exists)
+
+        // Tapping the destination pin button works cleanly and collapses Route Planner to the pin-selection banner
+        destinationPinButton.tap()
+
+        let mapPinBanner = app.staticTexts["Tap Map to Set Destination"]
+        XCTAssertTrue(mapPinBanner.waitForExistence(timeout: 5))
+        XCTAssertTrue(daylightToggle.waitForExistence(timeout: 5) || darkToggle.exists)
+    }
+
+    @MainActor
     func testLaunchPerformance() throws {
         // This measures how long it takes to launch your application.
         measure(metrics: [XCTApplicationLaunchMetric()]) {
