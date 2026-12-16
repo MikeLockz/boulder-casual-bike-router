@@ -6,6 +6,7 @@
 //
 
 import Testing
+import Foundation
 import SwiftData
 import CoreLocation
 @testable import ColoradoBikeMap
@@ -149,6 +150,90 @@ struct ColoradoBikeMapTests {
         // Now traversed 125m >= 120m threshold, should advance to Maneuver 2 (Destination)
         #expect(manager.currentManeuverIndex == 2)
         #expect(manager.currentBannerManeuver?.instruction.contains("destination") == true)
+    }
+
+    @Test func locationManagerBatteryModesAndHeadingLifecycle() {
+        let manager = LocationManager()
+
+        // Default browsing mode uses lower-power accuracy/distance and keeps compass heading off
+        #expect(manager.trackingMode == .browsing)
+        #expect(manager.realProviderDesiredAccuracy == kCLLocationAccuracyNearestTenMeters)
+        #expect(manager.realProviderDistanceFilter == 25.0)
+        #expect(manager.isRealCompassHeadingActive == false)
+
+        manager.startUpdating()
+        #expect(manager.isRealCompassHeadingActive == false)
+
+        // Switching to navigation ramps accuracy/distance and activates foreground heading
+        manager.setTrackingMode(.navigation)
+        #expect(manager.realProviderDesiredAccuracy == kCLLocationAccuracyBest)
+        #expect(manager.realProviderDistanceFilter == 5.0)
+        #expect(manager.isRealCompassHeadingActive == true)
+
+        // Backgrounding during active navigation turns off compass heading while preserving tracking
+        manager.setAppForeground(false)
+        #expect(manager.isRealCompassHeadingActive == false)
+
+        // Returning to foreground re-enables compass heading
+        manager.setAppForeground(true)
+        #expect(manager.isRealCompassHeadingActive == true)
+
+        // Ending navigation returns to low-power browsing settings and turns off heading
+        manager.setTrackingMode(.browsing)
+        #expect(manager.realProviderDesiredAccuracy == kCLLocationAccuracyNearestTenMeters)
+        #expect(manager.realProviderDistanceFilter == 25.0)
+        #expect(manager.isRealCompassHeadingActive == false)
+
+        manager.stopUpdating()
+    }
+
+    @Test func apiServiceBuildsAbsoluteMapStyleURLs() {
+        let apiService = APIService()
+        let darkURL = apiService.mapStyleURL(for: .dark)
+        let daylightURL = apiService.mapStyleURL(for: .daylight)
+        #expect(darkURL.absoluteString.hasSuffix("/map-styles/dark.json"))
+        #expect(daylightURL.absoluteString.hasSuffix("/map-styles/daylight.json"))
+        #expect(darkURL.scheme == "http" || darkURL.scheme == "https")
+
+        apiService.setBaseURL("https://bike.lockdev.com")
+        #expect(apiService.mapStyleURL(for: .dark).absoluteString == "https://bike.lockdev.com/map-styles/dark.json")
+        #expect(apiService.mapStyleURL(for: .daylight).absoluteString == "https://bike.lockdev.com/map-styles/daylight.json")
+    }
+
+    @Test func navigationCameraThrottleEnforcesIntervalHeadingAndDistanceThresholds() {
+        var throttle = NavigationCameraThrottle()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let loc0 = CLLocation(latitude: 40.015, longitude: -105.270)
+
+        // First update always allowed
+        #expect(throttle.shouldUpdate(location: loc0, heading: 90, now: t0) == true)
+
+        // Small jitter within 1s, <= 3 deg, <= 5m is suppressed
+        let locJitter = CLLocation(latitude: 40.01501, longitude: -105.270) // ~1.1m
+        #expect(throttle.shouldUpdate(location: locJitter, heading: 92, now: t0.addingTimeInterval(0.4)) == false)
+
+        // Heading delta > 3 deg triggers update immediately (including 359 -> 4 wraparound)
+        #expect(throttle.shouldUpdate(location: locJitter, heading: 94.5, now: t0.addingTimeInterval(0.5)) == true)
+
+        // Distance > 5m triggers update immediately
+        let locMoved = CLLocation(latitude: 40.01510, longitude: -105.270) // ~11m
+        #expect(throttle.shouldUpdate(location: locMoved, heading: 94.5, now: t0.addingTimeInterval(0.7)) == true)
+
+        // Interval >= 1.0s triggers update even when stationary
+        #expect(throttle.shouldUpdate(location: locMoved, heading: 94.5, now: t0.addingTimeInterval(1.8)) == true)
+
+        // Wrap-around heading delta helper check
+        #expect(abs(NavigationCameraThrottle.shortestHeadingDelta(from: 358, to: 2) - 4.0) < 1e-6)
+    }
+
+    @MainActor @Test func offlineMapManagerEnforcesOpenFreeMapPolicyLimits() {
+        #expect(OfflineMapManager.maxAllowedTiles <= 3_000)
+        #expect(OfflineMapManager.maxPackBytes <= 50 * 1024 * 1024)
+        #expect(OfflineMapManager.maxParallelConnections <= 4)
+        #expect(OfflineMapManager.userAgent.hasPrefix("ColoradoBikeMap-iOS/"))
+        #expect(OfflineMapManager.userAgent.contains("https://bike.lockdev.com"))
+        #expect(OfflineMapManager.minZoom == 8)
+        #expect(OfflineMapManager.maxZoom == 14)
     }
 
 }

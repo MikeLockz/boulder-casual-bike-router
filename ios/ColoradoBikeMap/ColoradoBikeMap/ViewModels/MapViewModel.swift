@@ -42,8 +42,6 @@ class MapViewModel {
     private var startGeocodeTask: Task<Void, Never>?
     private var endGeocodeTask: Task<Void, Never>?
     @ObservationIgnored private var sessionRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var bikeRouteOverlayLoadTask: Task<Void, Never>?
-    private var loadedBikeRouteOverlayRegion: String?
 
     // Map markers and route state
     var startLocation: CLLocationCoordinate2D?
@@ -63,9 +61,18 @@ class MapViewModel {
     private var allCachedPlaygrounds: [Playground] = []
     private var cachedPlaygroundsByRegion: [String: [Playground]] = [:]
     var showOfficialRoutesLayer: Bool = UserDefaults.standard.bool(forKey: officialRoutesLayerPreferenceKey)
-    var bikeRouteOverlays: [BikeRouteOverlayGroup] = []
-    var isLoadingBikeRouteOverlays: Bool = false
     var bikeRouteOverlayError: String?
+    var mapTheme: MapTheme = MapTheme.stored
+
+    var mapStyleURL: URL {
+        apiService.mapStyleURL(for: mapTheme)
+    }
+
+    func setMapTheme(_ theme: MapTheme) {
+        guard mapTheme != theme else { return }
+        mapTheme = theme
+        UserDefaults.standard.set(theme.rawValue, forKey: MapTheme.userDefaultsKey)
+    }
 
     // App state
     var isConfigLoaded: Bool = false
@@ -283,21 +290,14 @@ class MapViewModel {
             routeResponse = nil
             selectedPresetName = nil
             selectedPlayground = nil
-            bikeRouteOverlayLoadTask?.cancel()
-            loadedBikeRouteOverlayRegion = nil
-            bikeRouteOverlays = []
             bikeRouteOverlayError = nil
             startPlaceSuggestions = []
             endPlaceSuggestions = []
             routingError = nil
         }
         applyActiveRegionResources()
-        let shouldReloadBikeRoutes = showOfficialRoutesLayer && (!unifiedRoutingEnabled || bikeRouteOverlays.isEmpty)
         Task {
             await reloadRegionResources()
-            if shouldReloadBikeRoutes {
-                await loadBikeRouteOverlays()
-            }
         }
     }
 
@@ -312,11 +312,6 @@ class MapViewModel {
         UserDefaults.standard.set(enabled, forKey: Self.officialRoutesLayerPreferenceKey)
         if !enabled {
             bikeRouteOverlayError = nil
-            return
-        }
-
-        Task {
-            await loadBikeRouteOverlays()
         }
     }
 
@@ -335,62 +330,6 @@ class MapViewModel {
                 }
             }
         }
-    }
-
-    func loadBikeRouteOverlays() async {
-        await loadBikeRouteOverlays(requireVisible: true)
-    }
-
-    private func loadBikeRouteOverlays(requireVisible: Bool) async {
-        if requireVisible {
-            guard showOfficialRoutesLayer else { return }
-        }
-        let requestedRegion = activeRegionId
-        if loadedBikeRouteOverlayRegion == requestedRegion, !bikeRouteOverlays.isEmpty {
-            return
-        }
-        if isLoadingBikeRouteOverlays {
-            return
-        }
-
-        isLoadingBikeRouteOverlays = true
-        bikeRouteOverlayError = nil
-        bikeRouteOverlayLoadTask?.cancel()
-
-        let task = Task { [apiService] in
-            do {
-                let overlays = try await apiService.fetchBikeRoutes(region: requestedRegion)
-                try Task.checkCancellation()
-                await MainActor.run {
-                    guard activeRegionId == requestedRegion else { return }
-                    guard !requireVisible || showOfficialRoutesLayer else { return }
-                    bikeRouteOverlays = overlays
-                    loadedBikeRouteOverlayRegion = requestedRegion
-                    isLoadingBikeRouteOverlays = false
-                    bikeRouteOverlayLoadTask = nil
-                }
-            } catch is CancellationError {
-                await MainActor.run {
-                    guard activeRegionId == requestedRegion else { return }
-                    isLoadingBikeRouteOverlays = false
-                    bikeRouteOverlayLoadTask = nil
-                }
-            } catch {
-                await MainActor.run {
-                    guard activeRegionId == requestedRegion else { return }
-                    bikeRouteOverlays = []
-                    loadedBikeRouteOverlayRegion = nil
-                    isLoadingBikeRouteOverlays = false
-                    bikeRouteOverlayLoadTask = nil
-                    if requireVisible && showOfficialRoutesLayer {
-                        bikeRouteOverlayError = error.localizedDescription
-                    }
-                }
-            }
-        }
-
-        bikeRouteOverlayLoadTask = task
-        await task.value
     }
 
     private func applyActiveRegionResources() {

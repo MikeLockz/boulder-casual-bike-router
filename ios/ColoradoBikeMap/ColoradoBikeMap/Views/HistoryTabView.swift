@@ -1,5 +1,5 @@
 import SwiftUI
-import MapKit
+import CoreLocation
 
 struct HistoryTabView: View {
     @Binding var routeToPresent: PastRoute?
@@ -276,24 +276,11 @@ struct RouteHistoryDetailView: View {
     }
 
     private var mapPreview: some View {
-        Map(position: .constant(.region(previewRegion)), interactionModes: []) {
-            ForEach(0..<previewRouteCoordinates.count, id: \.self) { pathIdx in
-                MapPolyline(coordinates: previewRouteCoordinates[pathIdx])
-                    .stroke(Color.mintGlow, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-            }
-
-            if let startCoordinate {
-                Annotation("Start", coordinate: startCoordinate, anchor: .bottom) {
-                    previewMarker(color: .primaryMint)
-                }
-            }
-
-            if let endCoordinate {
-                Annotation("End", coordinate: endCoordinate, anchor: .bottom) {
-                    previewMarker(color: .errorRose)
-                }
-            }
-        }
+        MapLibreHistoryPreviewView(
+            styleURL: viewModel.mapStyleURL,
+            coordinates: recordedCoordinates,
+            fallbackCoordinate: CLLocationCoordinate2D(latitude: route.startLat, longitude: route.startLon)
+        )
         .frame(height: 170)
         .disabled(true)
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -311,40 +298,6 @@ struct RouteHistoryDetailView: View {
     private var recordedCoordinates: [CLLocationCoordinate2D] {
         guard viewModel.selectedHistoryRouteDetails?.id == route.id else { return [] }
         return viewModel.selectedHistoryRouteDetails?.actualRouteCoordinatePath ?? []
-    }
-
-    private var startCoordinate: CLLocationCoordinate2D? {
-        recordedCoordinates.first
-    }
-
-    private var endCoordinate: CLLocationCoordinate2D? {
-        guard recordedCoordinates.count >= 2 else { return nil }
-        return recordedCoordinates.last
-    }
-
-    private var previewRouteCoordinates: [[CLLocationCoordinate2D]] {
-        recordedCoordinates.count >= 2 ? [recordedCoordinates] : []
-    }
-
-    private var previewRegion: MKCoordinateRegion {
-        let fallbackCoordinate = CLLocationCoordinate2D(latitude: route.startLat, longitude: route.startLon)
-        let coords = recordedCoordinates
-        return RouteMapCamera.region(
-            for: coords.isEmpty ? [fallbackCoordinate] : coords,
-            screenSize: CGSize(width: UIScreen.main.bounds.width - 32, height: 170),
-            insets: .previewCard
-        ) ?? MKCoordinateRegion(
-            center: coords.first ?? fallbackCoordinate,
-            span: MKCoordinateSpan(latitudeDelta: 0.006, longitudeDelta: 0.006)
-        )
-    }
-
-    private func previewMarker(color: Color) -> some View {
-        Circle()
-            .fill(color)
-            .frame(width: 12, height: 12)
-            .overlay(Circle().stroke(Color.white, lineWidth: 2))
-            .shadow(radius: 2)
     }
 
     private var header: some View {

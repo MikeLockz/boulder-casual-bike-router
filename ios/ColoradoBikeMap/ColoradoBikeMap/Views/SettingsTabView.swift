@@ -16,6 +16,7 @@ struct SettingsTabView: View {
     @State private var isLinkingHousehold = false
     @State private var householdLinkSuccessMessage: String? = nil
     @State private var householdLinkErrorMessage: String? = nil
+    private let offlineMapManager = OfflineMapManager.shared
 
     private enum SettingsScreen {
         case root
@@ -137,6 +138,7 @@ struct SettingsTabView: View {
             }
             weightsNavSection
             layersSection
+            offlineMapsSection
         }
     }
 
@@ -457,30 +459,176 @@ struct SettingsTabView: View {
 
     private var layersSection: some View {
         settingsGroup(title: "MAP LAYERS") {
-            HStack(spacing: 12) {
-                Image(systemName: "bicycle")
-                    .foregroundColor(.primaryMint)
-                    .frame(width: 24)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Image(systemName: viewModel.mapTheme.systemImageName)
+                        .foregroundColor(.primaryMint)
+                        .frame(width: 24)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Official Bike Routes")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.onSurface)
-                    Text("Show designated routes, bike lanes, and multi-use paths on the map.")
-                        .font(.system(size: 12))
-                        .foregroundColor(.onSurfaceVariant)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Map Style")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.onSurface)
+                        Text("Dark OLED or high-contrast Daylight.")
+                            .font(.system(size: 12))
+                            .foregroundColor(.onSurfaceVariant)
+                    }
+
+                    Spacer()
+
+                    Picker("Map Style", selection: Binding(
+                        get: { viewModel.mapTheme },
+                        set: { viewModel.setMapTheme($0) }
+                    )) {
+                        ForEach(MapTheme.allCases) { theme in
+                            Text(theme.displayName).tag(theme)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 150)
+                }
+                .padding(16)
+
+                Divider()
+                    .background(Color.onSurfaceVariant.opacity(0.12))
+                    .padding(.horizontal, 16)
+
+                HStack(spacing: 12) {
+                    Image(systemName: "bicycle")
+                        .foregroundColor(.primaryMint)
+                        .frame(width: 24)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Official Bike Routes")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.onSurface)
+                        Text("Show designated routes, bike lanes, and multi-use paths on the map.")
+                            .font(.system(size: 12))
+                            .foregroundColor(.onSurfaceVariant)
+                    }
+
+                    Spacer()
+
+                    Toggle("Official Bike Routes", isOn: Binding(
+                        get: { viewModel.showOfficialRoutesLayer },
+                        set: { viewModel.setOfficialRoutesLayerEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .tint(.primaryMint)
+                }
+                .padding(16)
+            }
+        }
+    }
+
+    private var offlineMapsSection: some View {
+        settingsGroup(title: "OFFLINE MAPS") {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.primaryMint.opacity(0.12))
+                            .frame(width: 40, height: 40)
+                        Image(systemName: offlineMapManager.status == .downloaded ? "checkmark.icloud.fill" : "arrow.down.circle.fill")
+                            .foregroundColor(.primaryMint)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(OfflineMapManager.packName)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.onSurface)
+                        Text(offlinePackSubtitle)
+                            .font(.system(size: 12))
+                            .foregroundColor(.onSurfaceVariant)
+                    }
+
+                    Spacer()
+
+                    if offlineMapManager.completedBytes > 0 {
+                        Text(offlineMapManager.formattedStorageSize)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.primaryMint)
+                    }
                 }
 
-                Spacer()
+                if offlineMapManager.status == .downloading {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ProgressView(value: offlineMapManager.progress, total: 1.0)
+                            .tint(.primaryMint)
+                        Text("Downloading \(Int((offlineMapManager.progress * 100).rounded()))% (\(offlineMapManager.completedResources)/\(max(offlineMapManager.expectedResources, 1)) resources)")
+                            .font(.system(size: 11))
+                            .foregroundColor(.onSurfaceVariant)
+                    }
+                }
 
-                Toggle("Official Bike Routes", isOn: Binding(
-                    get: { viewModel.showOfficialRoutesLayer },
-                    set: { viewModel.setOfficialRoutesLayerEnabled($0) }
-                ))
-                .labelsHidden()
-                .tint(.primaryMint)
+                if case .error(let message) = offlineMapManager.status {
+                    Text(message)
+                        .font(.system(size: 12))
+                        .foregroundColor(.errorRose)
+                }
+
+                HStack(spacing: 8) {
+                    if offlineMapManager.status == .downloaded {
+                        Button {
+                            offlineMapManager.updatePack(styleURL: viewModel.mapStyleURL, theme: viewModel.mapTheme)
+                        } label: {
+                            Label("Update", systemImage: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.primaryMint)
+
+                        Button(role: .destructive) {
+                            offlineMapManager.deletePack()
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.errorRose)
+                    } else if offlineMapManager.status == .downloading {
+                        Button(role: .destructive) {
+                            offlineMapManager.deletePack()
+                        } label: {
+                            Label("Cancel", systemImage: "xmark.circle")
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.errorRose)
+                    } else {
+                        Button {
+                            offlineMapManager.downloadPack(styleURL: viewModel.mapStyleURL, theme: viewModel.mapTheme)
+                        } label: {
+                            Label("Download (\(viewModel.mapTheme.displayName))", systemImage: "arrow.down.to.line")
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.primaryMint)
+                    }
+                }
             }
             .padding(16)
+        }
+        .onAppear {
+            offlineMapManager.refreshPackState()
+        }
+    }
+
+    private var offlinePackSubtitle: String {
+        switch offlineMapManager.status {
+        case .downloaded:
+            let themeLabel = offlineMapManager.downloadedThemeId.flatMap(MapTheme.init(rawValue:))?.displayName ?? viewModel.mapTheme.displayName
+            return "Ready offline (\(themeLabel), z8–z14)."
+        case .downloading:
+            return "Saving vector tiles for Boulder & Broomfield (z8–z14)..."
+        case .notDownloaded:
+            return "Boulder, Broomfield & Front Range vector tiles (z8–z14, ~10–15 MB)."
+        case .error:
+            return "Download incomplete. Tap Download to retry."
         }
     }
 

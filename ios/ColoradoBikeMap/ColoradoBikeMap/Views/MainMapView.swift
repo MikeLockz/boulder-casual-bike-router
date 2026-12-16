@@ -14,6 +14,7 @@ struct MainMapView: View {
     @State private var locationManager = LocationManager()
     @State private var navigationManager = NavigationManager()
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     
     // UI state
     @State private var cameraPosition: MapCameraPosition = .region(
@@ -35,6 +36,8 @@ struct MainMapView: View {
     @State private var showPlaygroundList: Bool = false
     @State private var keyboardHeight: CGFloat = 0
     @State private var endRowBottomY: CGFloat = 0
+    @State private var inspectedBikeRoute: InspectedBikeRoute? = nil
+    @State private var cameraThrottle = NavigationCameraThrottle()
     @FocusState private var focusedField: SearchField?
 
     private var listMaxHeight: CGFloat {
@@ -77,21 +80,41 @@ struct MainMapView: View {
                     Spacer()
                 }
                 
-                // Locate Me Button
+                // Map Theme + Locate Me Buttons
                 VStack {
                     HStack {
                         Spacer()
-                        Button(action: locateUser) {
-                            ZStack {
-                                Circle()
-                                    .fill(Color.surfaceElevated.opacity(0.95))
-                                    .frame(width: 44, height: 44)
-                                    .shadow(radius: 4)
-                                    .overlay(Circle().stroke(Color.onSurfaceVariant.opacity(0.15), lineWidth: 1))
-                                
-                                Image(systemName: "location.fill")
-                                    .foregroundColor(.primaryMint)
-                                    .font(.title3)
+                        VStack(spacing: 12) {
+                            Button(action: {
+                                let next: MapTheme = viewModel.mapTheme == .dark ? .daylight : .dark
+                                viewModel.setMapTheme(next)
+                            }) {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.surfaceElevated.opacity(0.95))
+                                        .frame(width: 44, height: 44)
+                                        .shadow(radius: 4)
+                                        .overlay(Circle().stroke(Color.onSurfaceVariant.opacity(0.15), lineWidth: 1))
+
+                                    Image(systemName: viewModel.mapTheme == .dark ? "sun.max.fill" : "moon.fill")
+                                        .foregroundColor(.primaryMint)
+                                        .font(.title3)
+                                }
+                            }
+                            .accessibilityLabel(viewModel.mapTheme == .dark ? "Switch to Daylight map" : "Switch to Dark map")
+
+                            Button(action: locateUser) {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.surfaceElevated.opacity(0.95))
+                                        .frame(width: 44, height: 44)
+                                        .shadow(radius: 4)
+                                        .overlay(Circle().stroke(Color.onSurfaceVariant.opacity(0.15), lineWidth: 1))
+                                    
+                                    Image(systemName: "location.fill")
+                                        .foregroundColor(.primaryMint)
+                                        .font(.title3)
+                                }
                             }
                         }
                         .padding(.trailing, 16)
@@ -99,9 +122,11 @@ struct MainMapView: View {
                     }
                 }
                 
-                // Bottom Route Overview Card
+                // Bottom Route Overview Card / Bike Route Inspection Pill
                 if viewModel.isSelectingHomeLocation {
                     homeSaveCard
+                } else if let inspected = inspectedBikeRoute {
+                    inspectedBikeRouteCard(inspected)
                 } else {
                     if !shouldHideRouteOverviewForSearch {
                         routeOverviewCard
@@ -138,6 +163,8 @@ struct MainMapView: View {
             }
         }
         .onAppear {
+            locationManager.setAppForeground(scenePhase == .active)
+            locationManager.setTrackingMode(navigationManager.isActive ? .navigation : .browsing)
             if locationManager.authorizationStatus == .notDetermined {
                 showSettingsModal = true
             } else {
@@ -179,11 +206,6 @@ struct MainMapView: View {
                 }
             }
         }
-        .task(id: viewModel.activeRegionId) {
-            if viewModel.showOfficialRoutesLayer {
-                await viewModel.loadBikeRouteOverlays()
-            }
-        }
         .onChange(of: locationManager.currentLocation) { _, newLocation in
             if let loc = newLocation {
                 DispatchQueue.main.async {
@@ -202,7 +224,9 @@ struct MainMapView: View {
                     
                     if navigationManager.isActive {
                         navigationManager.updateLocation(loc)
-                        updateCameraHeading(loc)
+                        if scenePhase == .active {
+                            updateCameraHeading(loc)
+                        }
                     }
 
                     if viewModel.isSelectingHomeLocation && viewModel.pendingHomeCoordinate == nil {
@@ -312,8 +336,16 @@ struct MainMapView: View {
             focusedField = nil
             withAnimation(.easeOut(duration: 0.25)) { keyboardHeight = 0 }
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            let isActiveScene = newPhase == .active
+            locationManager.setAppForeground(isActiveScene)
+            if isActiveScene, navigationManager.isActive, let loc = locationManager.currentLocation {
+                updateCameraHeading(loc)
+            }
+        }
         .onChange(of: navigationManager.isActive) { _, isActive in
             isNavigationActive = isActive
+            locationManager.setTrackingMode(isActive ? .navigation : .browsing)
             locationManager.setBackgroundNavigationEnabled(isActive)
             if !isActive {
                 locationManager.stopUpdating()
@@ -454,6 +486,9 @@ struct MainMapView: View {
             offsets: viewModel.routeOffsets.isEmpty ? nil : viewModel.routeOffsets
         )
         isNavigationActive = navigationManager.isActive
+        cameraThrottle.reset()
+        inspectedBikeRoute = nil
+        locationManager.setTrackingMode(navigationManager.isActive ? .navigation : .browsing)
         locationManager.setBackgroundNavigationEnabled(navigationManager.isActive)
         locationManager.startUpdating()
     }
@@ -463,7 +498,9 @@ struct MainMapView: View {
         viewModel.recordCompletedRoute()
         
         navigationManager.stop()
+        cameraThrottle.reset()
         isNavigationActive = navigationManager.isActive
+        locationManager.setTrackingMode(.browsing)
         locationManager.setBackgroundNavigationEnabled(false)
         locationManager.stopUpdating()
         locationManager.isSimulating = false
@@ -493,16 +530,18 @@ struct MainMapView: View {
 
     private func updateCameraHeading(_ location: CLLocation) {
         let computedHeading = calculateCameraHeading(for: location)
-        withAnimation(.easeInOut) {
-            cameraPosition = .camera(
-                MapCamera(
-                    centerCoordinate: location.coordinate,
-                    distance: 300,
-                    heading: computedHeading,
-                    pitch: 60.0
-                )
-            )
+        guard cameraThrottle.shouldUpdate(location: location, heading: computedHeading) else {
+            return
         }
+        // Flat 2D camera (pitch = 0) to conserve GPU/battery during active navigation
+        cameraPosition = .camera(
+            MapCamera(
+                centerCoordinate: location.coordinate,
+                distance: 350,
+                heading: computedHeading,
+                pitch: 0.0
+            )
+        )
     }
 
     private func calculateCameraHeading(for location: CLLocation) -> CLLocationDirection {
@@ -1220,9 +1259,86 @@ struct MainMapView: View {
     }
     
     @ViewBuilder
+    private func inspectedBikeRouteCard(_ info: InspectedBikeRoute) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Circle()
+                    .fill(colorForBikeRouteCategory(info.category))
+                    .frame(width: 10, height: 10)
+                    .padding(.top, 5)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(info.name)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.onSurface)
+                    Text(info.facilityType)
+                        .font(.system(size: 13))
+                        .foregroundColor(.onSurfaceVariant)
+                }
+
+                Spacer()
+
+                Button {
+                    inspectedBikeRoute = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.onSurfaceVariant)
+                        .padding(6)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(Circle())
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    viewModel.setStartLocation(info.coordinate, startName: info.name)
+                    inspectedBikeRoute = nil
+                } label: {
+                    Label("Set Start", systemImage: "location.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(.primaryMint)
+
+                Button {
+                    viewModel.setEndLocation(info.coordinate, destinationName: info.name)
+                    inspectedBikeRoute = nil
+                } label: {
+                    Label("Route Here", systemImage: "flag.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.primaryMint)
+            }
+        }
+        .padding(16)
+        .background(Color.surfaceElevated.opacity(0.95))
+        .cornerRadius(16)
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.onSurfaceVariant.opacity(0.15), lineWidth: 1))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 24)
+    }
+
+    private func colorForBikeRouteCategory(_ category: String) -> Color {
+        switch category {
+        case "paths": return Color(red: 0.22, green: 0.74, blue: 0.97)
+        case "protected": return Color(red: 0.39, green: 0.40, blue: 0.95)
+        case "lanes": return Color(red: 0.38, green: 0.65, blue: 0.98)
+        case "designated": return Color(red: 0.75, green: 0.52, blue: 0.99)
+        default: return Color.primaryMint
+        }
+    }
+
+    @ViewBuilder
     private func mapCanvas() -> some View {
-        MapKitMapView(
+        MapLibreMapView(
             cameraPosition: $cameraPosition,
+            styleURL: viewModel.mapStyleURL,
+            mapTheme: viewModel.mapTheme,
+            isNavigationActive: navigationManager.isActive,
             startLocation: viewModel.startLocation,
             endLocation: viewModel.endLocation,
             selectedHistoryActualCoordinates: viewModel.selectedHistoryRouteDetails?.actualRouteCoordinatePath ?? [],
@@ -1230,7 +1346,6 @@ struct MainMapView: View {
             userCoordinate: locationManager.currentLocation?.coordinate,
             routeCoordinatePaths: viewModel.routeResponse?.routeCoordinatePaths ?? [],
             waypoints: viewModel.waypoints,
-            officialRouteGroups: viewModel.bikeRouteOverlays,
             showOfficialRoutes: viewModel.showOfficialRoutesLayer,
             isSelectingHomeLocation: viewModel.isSelectingHomeLocation,
             mapSelectionMode: mapSelectionMode,
@@ -1240,6 +1355,9 @@ struct MainMapView: View {
                 } else if mapSelectionMode != nil {
                     handleMapTap(at: coordinate)
                 }
+            },
+            onBikeRouteInspect: { inspected in
+                inspectedBikeRoute = inspected
             },
             onStartDragChanged: { coordinate in
                 viewModel.dragStartLocation(to: coordinate)
