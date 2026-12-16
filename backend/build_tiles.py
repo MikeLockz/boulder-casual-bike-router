@@ -13,6 +13,8 @@ BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
+from tile_generalization import apply_multiscale_corridor_generalization
+
 DEFAULT_OUTPUT_PATH = os.path.join(BACKEND_DIR, "bike-routes.pmtiles")
 DEFAULT_LAYER_NAME = "bike_routes"
 DEFAULT_MIN_ZOOM = 8
@@ -55,13 +57,29 @@ def export_bike_routes_geojson(
     output_path=None,
     layer_name=DEFAULT_LAYER_NAME,
     min_zoom=DEFAULT_MIN_ZOOM,
+    max_zoom=DEFAULT_MAX_ZOOM,
+    generalize_corridors=True,
 ):
-    """Build unsimplified official bike-routes GeoJSON with per-tier tippecanoe zoom metadata."""
+    """Build unsimplified official bike-routes GeoJSON with per-tier & corridor zoom metadata."""
     from app import UNIFIED_GRAPH_ID, build_bike_routes_geojson
 
     target_region = region_id or UNIFIED_GRAPH_ID
     geojson = build_bike_routes_geojson(target_region, simplify=False, store=False)
     attach_tippecanoe_zooms(geojson, layer_name=layer_name, min_zoom=min_zoom)
+    if generalize_corridors:
+        before_count = len(geojson.get("features") or [])
+        geojson, gen_stats = apply_multiscale_corridor_generalization(
+            geojson,
+            layer_name=layer_name,
+            min_zoom=min_zoom,
+            max_zoom=max_zoom,
+            return_stats=True,
+        )
+        deferred_total = sum(v for k, v in gen_stats.items() if k.startswith("deferred_") or k == "stub_deferred_z15")
+        print(
+            f"Multi-scale corridor generalization: {before_count} -> {len(geojson.get('features') or [])} "
+            f"features ({deferred_total} parallel/stub runs deferred to higher zooms)."
+        )
     if output_path:
         with open(output_path, "w", encoding="utf-8") as handle:
             json.dump(geojson, handle, separators=(",", ":"))
@@ -124,6 +142,7 @@ def build_bike_routes_tiles(
     geojson_path=None,
     min_zoom=DEFAULT_MIN_ZOOM,
     max_zoom=DEFAULT_MAX_ZOOM,
+    generalize_corridors=True,
 ):
     """Export unsimplified bike routes (unless geojson_path is given) and compile to PMTiles."""
     if geojson_path:
@@ -140,6 +159,8 @@ def build_bike_routes_tiles(
             region_id=region_id,
             output_path=exported_path,
             min_zoom=min_zoom,
+            max_zoom=max_zoom,
+            generalize_corridors=generalize_corridors,
         )
         feature_count = len(geojson.get("features") or [])
         if feature_count == 0:
@@ -161,13 +182,22 @@ def main(argv=None):
     parser.add_argument("--export-geojson", default=None, help="Export GeoJSON to this path and exit without running tippecanoe")
     parser.add_argument("--min-zoom", type=int, default=DEFAULT_MIN_ZOOM)
     parser.add_argument("--max-zoom", type=int, default=DEFAULT_MAX_ZOOM)
+    parser.add_argument(
+        "--no-generalize",
+        action="store_true",
+        help="Disable multi-scale parallel corridor zoom generalization",
+    )
     args = parser.parse_args(argv)
+
+    generalize_corridors = not args.no_generalize
 
     if args.export_geojson:
         geojson = export_bike_routes_geojson(
             region_id=args.region,
             output_path=args.export_geojson,
             min_zoom=args.min_zoom,
+            max_zoom=args.max_zoom,
+            generalize_corridors=generalize_corridors,
         )
         print(f"Exported {len(geojson.get('features') or [])} features to {args.export_geojson}")
         return 0
@@ -178,6 +208,7 @@ def main(argv=None):
         geojson_path=args.geojson,
         min_zoom=args.min_zoom,
         max_zoom=args.max_zoom,
+        generalize_corridors=generalize_corridors,
     )
     return 0
 
