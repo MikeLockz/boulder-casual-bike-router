@@ -537,8 +537,9 @@ class MapTilesEndpointTests(unittest.TestCase):
 
 class MultiscaleCorridorGeneralizationTests(unittest.TestCase):
     @staticmethod
-    def _feat(coords, cat="paths", sub="sidepath", tier=3, name="Test", featured="", base_z=None):
+    def _feat(coords, cat="paths", sub="sidepath", tier=3, name="Test", featured="", base_z=None, label_name=None):
         mz = base_z if base_z is not None else tile_generalization.DEFAULT_TIER_MIN_ZOOM[tier]
+        resolved_label = name if label_name is None else label_name
         return {
             "type": "Feature",
             "properties": {
@@ -546,7 +547,7 @@ class MultiscaleCorridorGeneralizationTests(unittest.TestCase):
                 "path_subtype": sub,
                 "bike_tier": tier,
                 "name": name,
-                "label_name": name,
+                "label_name": resolved_label,
                 "featured_route": featured,
             },
             "geometry": {"type": "LineString", "coordinates": coords},
@@ -725,6 +726,166 @@ class MultiscaleCorridorGeneralizationTests(unittest.TestCase):
             {"type": "FeatureCollection", "features": [creek, loop]}
         )
         self.assertEqual([f["tippecanoe"]["minzoom"] for f in out["features"]], [8, 8])
+
+    def test_ridge_parkway_four_track_corridor_permanently_dedupes_to_single_lane_and_unique_branch(self):
+        # Dual curb-edge Broomfield bike lanes (~16 m apart) + generic detached sidewalks (~5 m outside each curb)
+        west_lane = self._feat(
+            [[-105.15300, 39.9090], [-105.15300, 39.9130]],
+            cat="lanes",
+            sub="",
+            tier=3,
+            name="Broomfield Bike Lane",
+            label_name="",
+        )
+        east_lane = self._feat(
+            [[-105.15281, 39.9090], [-105.15281, 39.9130]],
+            cat="lanes",
+            sub="",
+            tier=3,
+            name="Broomfield Bike Lane",
+            label_name="",
+        )
+        west_sidepath = self._feat(
+            [[-105.15306, 39.9090], [-105.15306, 39.9130]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Broomfield Trail Links",
+            label_name="",
+        )
+        # East sidepath runs parallel along the road then turns east along a side street (~180 m)
+        east_sidepath_with_branch = self._feat(
+            [[-105.15275, 39.9090], [-105.15275, 39.9110], [-105.15060, 39.9110]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Broomfield Trail Links",
+            label_name="",
+        )
+        out = tile_generalization.apply_multiscale_corridor_generalization(
+            {
+                "type": "FeatureCollection",
+                "features": [west_sidepath, west_lane, east_lane, east_sidepath_with_branch],
+            }
+        )
+        lanes = [f for f in out["features"] if f["properties"]["route_category"] == "lanes"]
+        sidepaths = [f for f in out["features"] if f["properties"]["path_subtype"] == "sidepath"]
+        # Dual curb-edge lanes collapse permanently into 1 single lane
+        self.assertEqual(len(lanes), 1)
+        # West roadside sidewalk is completely dropped; east sidewalk keeps ONLY the unique eastbound branch
+        self.assertEqual(len(sidepaths), 1)
+        branch_coords = sidepaths[0]["geometry"]["coordinates"]
+        self.assertGreater(tile_generalization.polyline_length_m(branch_coords), 150.0)
+        self.assertAlmostEqual(branch_coords[-1][0], -105.15060, places=4)
+
+    def test_opposite_side_sidepaths_prefer_through_connector_and_drop_dead_end_and_orphan_tail(self):
+        # Road bike lane anchor on west end + named trail anchor on northeast end
+        west_road = self._feat(
+            [[-105.15280, 39.9095], [-105.15280, 39.9120]],
+            cat="lanes",
+            sub="",
+            tier=3,
+            name="Ridge Parkway",
+            label_name="Ridge Parkway",
+        )
+        east_trail = self._feat(
+            [[-105.15020, 39.9115], [-105.14920, 39.9125]],
+            cat="paths",
+            sub="paved",
+            tier=3,
+            name="Ridge Trail",
+            label_name="Ridge Trail",
+        )
+        # North sidepath split into short collinear segments connecting Ridge Pkwy -> Ridge Trail
+        north_seg1 = self._feat(
+            [[-105.15265, 39.91082], [-105.15185, 39.91082]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Broomfield Trail Links",
+            label_name="",
+        )
+        north_tiny_conn = self._feat(
+            [[-105.15185, 39.91082], [-105.15173, 39.91082]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Unnamed Broomfield Trail",
+            label_name="",
+        )
+        north_seg2 = self._feat(
+            [[-105.15173, 39.91082], [-105.15075, 39.91085], [-105.15020, 39.91150]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Unnamed Broomfield Trail",
+            label_name="",
+        )
+        # South opposite-side sidewalk (20 m south): LONGER individual segment + 65 m dead-end tail past the curve
+        south_parallel = self._feat(
+            [[-105.15265, 39.91064], [-105.15100, 39.91064]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Broomfield Trail Links",
+            label_name="",
+        )
+        south_dead_end_tail = self._feat(
+            [[-105.15100, 39.91064], [-105.15025, 39.91064]],
+            cat="paths",
+            sub="sidepath",
+            tier=3,
+            name="Broomfield Trail Links",
+            label_name="",
+        )
+
+        out = tile_generalization.apply_multiscale_corridor_generalization(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    west_road,
+                    east_trail,
+                    north_seg1,
+                    north_tiny_conn,
+                    north_seg2,
+                    south_parallel,
+                    south_dead_end_tail,
+                ],
+            }
+        )
+        surviving_sp = [f for f in out["features"] if f["properties"]["path_subtype"] == "sidepath"]
+        # All 3 collinear north through-segments (including the 10 m tiny connector!) survive intact;
+        # both the south parallel sidewalk and its orphaned dead-end tail are permanently dropped.
+        self.assertEqual(len(surviving_sp), 3)
+        lats = [round(pt[1], 5) for f in surviving_sp for pt in f["geometry"]["coordinates"]]
+        self.assertTrue(all(lat >= 39.91080 for lat in lats))
+
+    def test_named_and_featured_sidepaths_next_to_bike_lanes_are_preserved(self):
+        lane = self._feat(
+            [[-105.03462, 39.9760], [-105.03462, 39.9785]],
+            cat="lanes",
+            sub="",
+            tier=2,
+            name="LOWELL BLVD",
+            label_name="Lowell Blvd",
+        )
+        featured_sidepath = self._feat(
+            [[-105.03444, 39.9760], [-105.03444, 39.9785]],
+            cat="paths",
+            sub="sidepath",
+            tier=1,
+            name="Broomfield Trail",
+            label_name="Broomfield Trail",
+            featured="broomfield_trail",
+        )
+        out = tile_generalization.apply_multiscale_corridor_generalization(
+            {"type": "FeatureCollection", "features": [lane, featured_sidepath]}
+        )
+        self.assertEqual(len(out["features"]), 2)
+        self.assertEqual(
+            [f["properties"]["name"] for f in out["features"]],
+            ["LOWELL BLVD", "Broomfield Trail"],
+        )
 
 
 if __name__ == "__main__":
