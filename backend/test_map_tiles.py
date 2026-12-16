@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import app as router
+import build_tiles
 import map_tiles
 from pmtiles_reader import (
     COMPRESSION_GZIP,
@@ -272,27 +273,38 @@ class MapTilesEndpointTests(unittest.TestCase):
         self.assertEqual(resp_style.status_code, 200)
 
     def test_styles_dark_and_daylight_schema_and_layer_ordering(self):
-        expected_colors_by_theme = {
+        expected_minzooms = {
+            "bike-routes-featured-halo": 8,
+            "bike-routes-featured": 8,
+            "bike-routes-featured-labels": 10,
+            "bike-routes-paths": 10,
+            "bike-routes-protected": 10,
+            "bike-routes-lanes": 10,
+            "bike-routes-sidepaths": 10,
+            "bike-routes-designated": 12,
+            "bike-routes-soft-trails": 12,
+            "bike-routes-labels": 12,
+            "bike-routes-lanes-casing": 13,
+            "bike-routes-connectors": 15,
+        }
+        expected_fixed_colors_by_theme = {
             "dark": {
-                "bike-routes-designated": "#c084fc",
-                "bike-routes-lanes": "#60a5fa",
-                "bike-routes-protected": "#6366f1",
-                "bike-routes-paths": "#38bdf8",
-                "bike-routes-sidepaths": "#22d3ee",
-                "bike-routes-soft-trails": "#e2b07e",
-                "bike-routes-connectors": "#38bdf8",
+                "bike-routes-protected": "#38bdf8",
+                "bike-routes-connectors": "#94a3b8",
             },
             "daylight": {
-                "bike-routes-designated": "#9333ea",
-                "bike-routes-lanes": "#2563eb",
-                "bike-routes-protected": "#4f46e5",
-                "bike-routes-paths": "#0284c7",
-                "bike-routes-sidepaths": "#0891b2",
-                "bike-routes-soft-trails": "#b45309",
-                "bike-routes-connectors": "#0284c7",
+                "bike-routes-protected": "#0284c7",
+                "bike-routes-connectors": "#475569",
             },
         }
-        for theme, expected_colors in expected_colors_by_theme.items():
+        tier_driven_layers = {
+            "bike-routes-paths",
+            "bike-routes-lanes",
+            "bike-routes-sidepaths",
+            "bike-routes-soft-trails",
+            "bike-routes-designated",
+        }
+        for theme, expected_colors in expected_fixed_colors_by_theme.items():
             resp = self.client.get(
                 f"/map-styles/{theme}.json",
                 headers={"Host": "localhost:8081", "X-Forwarded-Proto": "http"},
@@ -326,8 +338,14 @@ class MapTilesEndpointTests(unittest.TestCase):
                 layer = layers[idx]
                 self.assertEqual(layer["source"], "bike-routes")
                 self.assertEqual(layer["source-layer"], "bike_routes")
+                self.assertEqual(layer.get("minzoom"), expected_minzooms[lid], f"{theme}:{lid}")
                 if lid in expected_colors:
                     self.assertEqual(layer["paint"]["line-color"], expected_colors[lid])
+                if lid in tier_driven_layers:
+                    self.assertIsInstance(layer["paint"]["line-color"], list)
+                    self.assertEqual(layer["paint"]["line-color"][0], "match")
+                    self.assertIsInstance(layer["paint"]["line-width"], list)
+                    self.assertEqual(layer["paint"]["line-width"][0], "interpolate")
 
             # Verify bike layers are above roads and below street/place labels
             road_idx = max(
@@ -347,6 +365,57 @@ class MapTilesEndpointTests(unittest.TestCase):
         # Unknown theme -> 404
         resp_404 = self.client.get("/map-styles/satellite.json")
         self.assertEqual(resp_404.status_code, 404)
+
+    def test_bike_tier_classification_and_tippecanoe_minzoom(self):
+        # Tier 1: Featured regional spine / loops + OSM rcn
+        self.assertEqual(
+            router.classify_bike_route_tier("paths", "paved", featured_route="us36_bikeway"),
+            1,
+        )
+        self.assertEqual(
+            router.classify_bike_route_tier("paths", "paved", osm_network="rcn"),
+            1,
+        )
+        # Neighborhood HOA network trails & access spurs must not match featured spine specs
+        self.assertIsNone(router.match_featured_bike_route("Rock Creek Network Trail"))
+        self.assertIsNone(router.match_featured_bike_route("Big Dry Creek Park Trail"))
+        self.assertIsNone(router.match_featured_bike_route("US-36 Bikeway Trail Access"))
+        self.assertIsNotNone(router.match_featured_bike_route("Rock Creek Trail"))
+        # Tier 2: Protected lanes, DRCOG ATC corridors, OSM lcn bikeways, high daily bike counts, wide named paths
+        self.assertEqual(router.classify_bike_route_tier("protected"), 2)
+        self.assertEqual(router.classify_bike_route_tier("paths", "paved", is_atc=True), 2)
+        self.assertEqual(router.classify_bike_route_tier("paths", "paved", osm_network="lcn"), 2)
+        self.assertEqual(router.classify_bike_route_tier("lanes", daily_bikes=220.0), 2)
+        self.assertEqual(
+            router.classify_bike_route_tier("paths", "paved", label_name="Broad Path", width_ft=10.0),
+            2,
+        )
+        # Tier 3: Named paved paths, sidepaths, standard bike lanes, ATC soft/designated
+        self.assertEqual(
+            router.classify_bike_route_tier("paths", "paved", label_name="Park Trail"),
+            3,
+        )
+        self.assertEqual(router.classify_bike_route_tier("paths", "sidepath"), 3)
+        self.assertEqual(router.classify_bike_route_tier("lanes"), 3)
+        self.assertEqual(router.classify_bike_route_tier("paths", "soft", is_atc=True), 3)
+        self.assertEqual(router.classify_bike_route_tier("designated", daily_bikes=90.0), 3)
+        # Tier 4: Unnamed local paved paths, local soft trails, local designated streets
+        self.assertEqual(router.classify_bike_route_tier("paths", "paved"), 4)
+        self.assertEqual(router.classify_bike_route_tier("paths", "soft"), 4)
+        self.assertEqual(router.classify_bike_route_tier("designated"), 4)
+        # Tier 5: Crosswalk connectors
+        self.assertEqual(router.classify_bike_route_tier("connectors", "crosswalk"), 5)
+
+        sample_fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "properties": {"bike_tier": tier}, "geometry": None}
+                for tier in (1, 2, 3, 4, 5)
+            ],
+        }
+        build_tiles.attach_tippecanoe_zooms(sample_fc, layer_name="bike_routes", min_zoom=8)
+        zooms = [f["tippecanoe"]["minzoom"] for f in sample_fc["features"]]
+        self.assertEqual(zooms, [8, 10, 12, 13, 15])
 
     def test_basemap_tilejson_url_env_override(self):
         custom_url = "https://tiles.lockdev.com/basemap/tilejson.json"

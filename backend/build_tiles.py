@@ -18,13 +18,50 @@ DEFAULT_LAYER_NAME = "bike_routes"
 DEFAULT_MIN_ZOOM = 8
 DEFAULT_MAX_ZOOM = 15
 
+DEFAULT_TIER_MIN_ZOOM = {
+    1: 8,
+    2: 10,
+    3: 12,
+    4: 13,
+    5: 15,
+}
 
-def export_bike_routes_geojson(region_id=None, output_path=None):
-    """Build unsimplified official bike-routes GeoJSON using backend/app.py."""
+
+def attach_tippecanoe_zooms(geojson, layer_name=DEFAULT_LAYER_NAME, min_zoom=DEFAULT_MIN_ZOOM):
+    """Attach per-feature tippecanoe minzoom from bike_tier for road-map progressive disclosure."""
+    try:
+        from app import BIKE_TIER_MIN_ZOOM
+        tier_zooms = BIKE_TIER_MIN_ZOOM
+    except Exception:
+        tier_zooms = DEFAULT_TIER_MIN_ZOOM
+
+    floor_zoom = int(min_zoom)
+    for feat in geojson.get("features") or []:
+        props = feat.get("properties") or {}
+        try:
+            tier = int(props.get("bike_tier") or 4)
+        except (TypeError, ValueError):
+            tier = 4
+        feat_min_zoom = max(floor_zoom, int(tier_zooms.get(tier, 13)))
+        tip_meta = dict(feat.get("tippecanoe") or {})
+        tip_meta["minzoom"] = feat_min_zoom
+        tip_meta["layer"] = layer_name
+        feat["tippecanoe"] = tip_meta
+    return geojson
+
+
+def export_bike_routes_geojson(
+    region_id=None,
+    output_path=None,
+    layer_name=DEFAULT_LAYER_NAME,
+    min_zoom=DEFAULT_MIN_ZOOM,
+):
+    """Build unsimplified official bike-routes GeoJSON with per-tier tippecanoe zoom metadata."""
     from app import UNIFIED_GRAPH_ID, build_bike_routes_geojson
 
     target_region = region_id or UNIFIED_GRAPH_ID
     geojson = build_bike_routes_geojson(target_region, simplify=False, store=False)
+    attach_tippecanoe_zooms(geojson, layer_name=layer_name, min_zoom=min_zoom)
     if output_path:
         with open(output_path, "w", encoding="utf-8") as handle:
             json.dump(geojson, handle, separators=(",", ":"))
@@ -63,6 +100,7 @@ def compile_geojson_to_pmtiles(
             f"--layer={layer_name}",
             "--name=Colorado Bike Map Official Bike Routes",
             "--description=Official Front Range bike paths, protected lanes, bike lanes, and designated bike routes",
+            "--order-descending-by=bike_tier",
             "--coalesce-densest-as-needed",
             "--extend-zooms-if-still-dropping",
             geojson_path,
@@ -98,7 +136,11 @@ def build_bike_routes_tiles(
 
     with tempfile.TemporaryDirectory(prefix="bike-routes-tiles-") as tmpdir:
         exported_path = os.path.join(tmpdir, "bike_routes.geojson")
-        geojson = export_bike_routes_geojson(region_id=region_id, output_path=exported_path)
+        geojson = export_bike_routes_geojson(
+            region_id=region_id,
+            output_path=exported_path,
+            min_zoom=min_zoom,
+        )
         feature_count = len(geojson.get("features") or [])
         if feature_count == 0:
             raise RuntimeError("No official bike route features available to compile into PMTiles.")
@@ -122,7 +164,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.export_geojson:
-        geojson = export_bike_routes_geojson(region_id=args.region, output_path=args.export_geojson)
+        geojson = export_bike_routes_geojson(
+            region_id=args.region,
+            output_path=args.export_geojson,
+            min_zoom=args.min_zoom,
+        )
         print(f"Exported {len(geojson.get('features') or [])} features to {args.export_geojson}")
         return 0
 
