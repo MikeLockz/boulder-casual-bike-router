@@ -265,6 +265,33 @@
     color: var(--fg);
     font-weight: 600;
   }
+  .card[data-kind="layer"] .map-wrap {
+    height: 340px;
+  }
+  .feat-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 2px;
+  }
+  .feat-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: rgba(148, 163, 184, 0.12);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    color: var(--fg);
+  }
+  .feat-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+  }
   .map-wrap {
     position: relative;
     width: 100%;
@@ -447,16 +474,36 @@ const LEGEND_ITEMS = [
   ["crossing_unsafe", "Unsafe Crossing"],
 ];
 const LAYER_LEGEND_ITEMS = [
-  ["paths", "Layer: Paths"],
-  ["protected", "Layer: Protected"],
-  ["lanes", "Layer: Bike Lanes"],
-  ["designated", "Layer: Designated"],
+  ["paths", "Paved Path"],
+  ["sidepath", "Sidepath (dashed)"],
+  ["soft", "Soft Surface"],
+  ["protected", "Protected Lane"],
+  ["lanes", "Bike Lane"],
+  ["designated", "Designated Route"],
 ];
 const OFFICIAL_BIKE_ROUTE_LAYERS = [
   "bike-routes-designated",
+  "bike-routes-lanes-casing",
   "bike-routes-lanes",
   "bike-routes-protected",
+  "bike-routes-connectors",
+  "bike-routes-soft-trails",
+  "bike-routes-sidepaths",
   "bike-routes-paths",
+  "bike-routes-featured-halo",
+  "bike-routes-featured",
+  "bike-routes-featured-labels",
+  "bike-routes-labels",
+];
+const GR_INSP_INTERACTIVE_LAYERS = [
+  "gr-insp-designated",
+  "gr-insp-lanes",
+  "gr-insp-protected",
+  "gr-insp-connectors",
+  "gr-insp-soft",
+  "gr-insp-sidepaths",
+  "gr-insp-paths",
+  "gr-insp-featured",
 ];
 const MAX_ACTIVE_CARD_MAPS = 8;
 
@@ -514,7 +561,7 @@ function makePinElement(cls, text) {
   return el;
 }
 
-function renderLegend(colors, layerColors) {
+function renderLegend(colors, layerColors, featuredLegend) {
   const el = document.getElementById("legend");
   const chips = LEGEND_ITEMS.map(([k, label]) =>
     `<span class="legend-chip"><span class="swatch" style="background:${colors[k] || "#60a5fa"}"></span>${label}</span>`
@@ -524,7 +571,10 @@ function renderLegend(colors, layerColors) {
         `<span class="legend-chip"><span class="swatch" style="background:${layerColors[k] || "#94a3b8"}"></span>${label}</span>`
       ).join("")
     : "";
-  el.innerHTML = chips + layerChips +
+  const featuredChips = (featuredLegend || []).map(item =>
+    `<span class="legend-chip"><span class="swatch" style="background:${item.color};height:5px"></span>${escapeHtml(item.label)}</span>`
+  ).join("");
+  el.innerHTML = chips + layerChips + featuredChips +
     `<span class="legend-chip"><span class="pin pin-s" style="width:13px;height:13px;font-size:8px">S</span>Start</span>` +
     `<span class="legend-chip"><span class="pin pin-e" style="width:13px;height:13px;font-size:8px">E</span>End</span>`;
 }
@@ -663,31 +713,17 @@ function applyRouteToMap(targetMap, route, infraColors, markerSink) {
 }
 
 function applyLayerInspectionToMap(targetMap, inspection, layerColors, markerSink) {
-  hideBasemapBikeLayers(targetMap, false);
+  const useLiveTiles = inspection.render_source === "pmtiles";
+  hideBasemapBikeLayers(targetMap, useLiveTiles);
   markerSink.forEach(m => m.remove());
   markerSink.length = 0;
 
-  const palette = layerColors || {
-    paths: "#38bdf8",
-    protected: "#6366f1",
-    lanes: "#60a5fa",
-    designated: "#c084fc",
-    other: "#94a3b8",
+  const setOrAdd = (id, features) => {
+    const fc = { type: "FeatureCollection", features };
+    const existing = targetMap.getSource(id);
+    if (existing) existing.setData(fc);
+    else targetMap.addSource(id, { type: "geojson", data: fc });
   };
-  const lineFeatures = (inspection.polylines || []).flatMap(pl => {
-    const line = toGeoLine(pl.c);
-    if (line.length < 2) return [];
-    const cat = pl.cat || "other";
-    return [{
-      type: "Feature",
-      geometry: { type: "LineString", coordinates: line },
-      properties: {
-        color: palette[cat] || "#94a3b8",
-        width: cat === "paths" ? 3.5 : (cat === "protected" ? 3.0 : 2.6),
-        tooltipHtml: `<strong>${escapeHtml(cat)}</strong> · ${pl.verts ?? pl.c.length} pts in box`,
-      },
-    }];
-  });
 
   const bboxFeatures = [];
   if (inspection.bbox && inspection.bbox.length === 4) {
@@ -698,38 +734,238 @@ function applyLayerInspectionToMap(targetMap, inspection, layerColors, markerSin
       properties: {},
     });
   }
-
-  const setOrAdd = (id, features) => {
-    const fc = { type: "FeatureCollection", features };
-    const existing = targetMap.getSource(id);
-    if (existing) existing.setData(fc);
-    else targetMap.addSource(id, { type: "geojson", data: fc });
-  };
-
   setOrAdd("gr-insp-bbox", bboxFeatures);
   if (!targetMap.getLayer("gr-insp-bbox-layer")) {
     targetMap.addLayer({
       id: "gr-insp-bbox-layer",
       type: "line",
       source: "gr-insp-bbox",
-      paint: { "line-color": "#94a3b8", "line-width": 1.2, "line-opacity": 0.5, "line-dasharray": [3, 3] },
+      paint: { "line-color": "#94a3b8", "line-width": 1.1, "line-opacity": 0.42, "line-dasharray": [3, 3] },
     });
   }
 
-  setOrAdd("gr-insp-lines", lineFeatures);
-  if (!targetMap.getLayer("gr-insp-lines-layer")) {
-    targetMap.addLayer({
-      id: "gr-insp-lines-layer",
-      type: "line",
-      source: "gr-insp-lines",
-      layout: { "line-cap": "round", "line-join": "round" },
-      paint: {
-        "line-color": ["coalesce", ["get", "color"], "#94a3b8"],
-        "line-width": ["coalesce", ["get", "width"], 2.6],
-        "line-opacity": 0.78,
-      },
-    });
+  if (useLiveTiles) {
+    setOrAdd("gr-insp-lines", []);
+    return;
   }
+
+  const isDark = mapTheme !== "daylight";
+  const casingColor = isDark ? "#0b1120" : "#ffffff";
+  const labelColor = isDark ? "#e2e8f0" : "#0f172a";
+  const labelHalo = isDark ? "rgba(11, 15, 23, 0.92)" : "rgba(255, 255, 255, 0.92)";
+  const softColor = isDark ? "#e2b07e" : "#b45309";
+  const sidepathColor = isDark ? "#22d3ee" : "#0891b2";
+  const pathColor = isDark ? "#38bdf8" : "#0284c7";
+  const laneColor = isDark ? "#60a5fa" : "#2563eb";
+  const protectedColor = isDark ? "#6366f1" : "#4f46e5";
+  const designatedColor = isDark ? "#c084fc" : "#9333ea";
+
+  const lineFeatures = (inspection.polylines || []).flatMap(pl => {
+    const line = toGeoLine(pl.c);
+    if (line.length < 2) return [];
+    const cat = pl.cat || "other";
+    const sub = pl.sub || (cat === "paths" ? "paved" : "");
+    const feat = pl.feat || "";
+    const ftier = pl.ftier || "";
+    const fcol = pl.fcol || "";
+    const lbl = pl.lbl || "";
+    const fac = pl.fac || cat;
+    const title = lbl || fac;
+    const metaParts = [fac];
+    if (sub && sub !== "paved") metaParts.push(sub);
+    if (ftier) metaParts.push(ftier === "loop" ? "Official Loop" : "Signature Trail");
+    metaParts.push(`${pl.verts ?? pl.c.length} pts`);
+    return [{
+      type: "Feature",
+      geometry: { type: "LineString", coordinates: line },
+      properties: {
+        route_category: cat,
+        path_subtype: sub,
+        featured_route: feat,
+        featured_tier: ftier,
+        featured_color: fcol || pathColor,
+        label_name: lbl,
+        tooltipHtml: `<strong>${escapeHtml(title)}</strong><br/>${escapeHtml(metaParts.join(" · "))}`,
+      },
+    }];
+  });
+
+  setOrAdd("gr-insp-lines", lineFeatures);
+  const ensureLayer = (def) => {
+    if (!targetMap.getLayer(def.id)) targetMap.addLayer(def);
+  };
+
+  ensureLayer({
+    id: "gr-insp-designated",
+    type: "line",
+    source: "gr-insp-lines",
+    filter: ["==", ["get", "route_category"], "designated"],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": designatedColor,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 10, 1.4, 14, 2.6, 17, 4.0],
+      "line-opacity": 0.82,
+      "line-dasharray": [2.5, 2.0],
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-lanes-casing",
+    type: "line",
+    source: "gr-insp-lines",
+    minzoom: 14,
+    filter: ["==", ["get", "route_category"], "lanes"],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": casingColor,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 14, 4.4, 17, 6.8],
+      "line-opacity": ["interpolate", ["linear"], ["zoom"], 14, 0.0, 15, 0.55, 17, 0.78],
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-lanes",
+    type: "line",
+    source: "gr-insp-lines",
+    filter: ["==", ["get", "route_category"], "lanes"],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": laneColor,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 10, 1.6, 14, 2.8, 17, 4.4],
+      "line-opacity": 0.88,
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-protected",
+    type: "line",
+    source: "gr-insp-lines",
+    filter: ["==", ["get", "route_category"], "protected"],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": protectedColor,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 10, 1.8, 14, 3.6, 17, 5.2],
+      "line-opacity": 0.92,
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-connectors",
+    type: "line",
+    source: "gr-insp-lines",
+    minzoom: 15,
+    filter: ["==", ["get", "route_category"], "connectors"],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": pathColor,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 15, 1.8, 17, 3.0],
+      "line-opacity": ["interpolate", ["linear"], ["zoom"], 15, 0.0, 16, 0.82],
+      "line-dasharray": [1.0, 1.8],
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-soft",
+    type: "line",
+    source: "gr-insp-lines",
+    minzoom: 12,
+    filter: ["all", ["==", ["get", "route_category"], "paths"], ["==", ["get", "path_subtype"], "soft"], ["==", ["get", "featured_route"], ""]],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": softColor,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 12, 1.4, 14, 2.4, 17, 3.8],
+      "line-opacity": 0.9,
+      "line-dasharray": [1.6, 1.6],
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-sidepaths",
+    type: "line",
+    source: "gr-insp-lines",
+    minzoom: 11,
+    filter: ["all", ["==", ["get", "route_category"], "paths"], ["==", ["get", "path_subtype"], "sidepath"], ["==", ["get", "featured_route"], ""]],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": sidepathColor,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.4, 14, 2.6, 17, 4.0],
+      "line-opacity": 0.88,
+      "line-dasharray": [4.0, 1.4],
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-paths",
+    type: "line",
+    source: "gr-insp-lines",
+    filter: ["all", ["==", ["get", "route_category"], "paths"], ["!=", ["get", "path_subtype"], "soft"], ["!=", ["get", "path_subtype"], "sidepath"], ["==", ["get", "featured_route"], ""]],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": pathColor,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 10, 1.8, 14, 3.4, 17, 5.0],
+      "line-opacity": 0.92,
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-featured-halo",
+    type: "line",
+    source: "gr-insp-lines",
+    filter: ["!=", ["get", "featured_route"], ""],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": ["coalesce", ["get", "featured_color"], pathColor],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 10, 4.5, 14, 8.6, 17, 11.4],
+      "line-opacity": isDark ? 0.30 : 0.22,
+      "line-blur": 1.2,
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-featured",
+    type: "line",
+    source: "gr-insp-lines",
+    filter: ["!=", ["get", "featured_route"], ""],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": ["coalesce", ["get", "featured_color"], pathColor],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 10, 2.4, 14, 4.2, 17, 5.8],
+      "line-opacity": 0.96,
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-featured-labels",
+    type: "symbol",
+    source: "gr-insp-lines",
+    minzoom: 12,
+    filter: ["all", ["!=", ["get", "featured_route"], ""], ["!=", ["get", "label_name"], ""]],
+    layout: {
+      "symbol-placement": "line",
+      "symbol-spacing": 280,
+      "text-field": ["get", "label_name"],
+      "text-font": ["Noto Sans Bold"],
+      "text-size": ["interpolate", ["linear"], ["zoom"], 12, 10.5, 15, 12.5, 17, 13.5],
+      "text-max-angle": 30,
+      "text-padding": 4,
+    },
+    paint: {
+      "text-color": ["coalesce", ["get", "featured_color"], labelColor],
+      "text-halo-color": labelHalo,
+      "text-halo-width": 1.8,
+    },
+  });
+  ensureLayer({
+    id: "gr-insp-labels",
+    type: "symbol",
+    source: "gr-insp-lines",
+    minzoom: 14,
+    filter: ["all", ["==", ["get", "featured_route"], ""], ["!=", ["get", "label_name"], ""], ["==", ["get", "route_category"], "paths"]],
+    layout: {
+      "symbol-placement": "line",
+      "symbol-spacing": 240,
+      "text-field": ["get", "label_name"],
+      "text-font": ["Noto Sans Regular"],
+      "text-size": ["interpolate", ["linear"], ["zoom"], 14, 10.0, 17, 12.0],
+      "text-max-angle": 30,
+      "text-padding": 4,
+    },
+    paint: {
+      "text-color": labelColor,
+      "text-halo-color": labelHalo,
+      "text-halo-width": 1.5,
+    },
+  });
 }
 
 function unmountCardMap(entry) {
@@ -778,7 +1014,10 @@ function mountCardMap(entry) {
     }
   };
   map.on("style.load", renderContent);
-  attachHoverPopup(map, ["gr-route-lines-layer", "gr-route-crossings-layer", "gr-insp-lines-layer"]);
+  if (entry.kind === "layer") {
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-left");
+  }
+  attachHoverPopup(map, ["gr-route-lines-layer", "gr-route-crossings-layer", ...GR_INSP_INTERACTIVE_LAYERS]);
 }
 
 function clearMaps() {
@@ -910,7 +1149,7 @@ function renderOverview(data) {
 function renderDashboard(data) {
   latestData = data;
   clearMaps();
-  renderLegend(data.infra_colors || {}, data.official_layer_colors || null);
+  renderLegend(data.infra_colors || {}, data.official_layer_colors || null, data.featured_routes_legend || []);
   initWeightSliders(data);
 
   const summary = data.summary || { total: 0, passed: 0, failed: 0 };
@@ -1015,19 +1254,29 @@ function renderDashboard(data) {
       ? `<div class="errs">${insp.errors.map(e => "• " + escapeHtml(e)).join("<br/>")}</div>`
       : "";
     const counts = insp.counts || {};
+    const subCounts = insp.subtype_counts || {};
+    const modeLabel = insp.render_source === "pmtiles" ? "LIVE PMTILES" : "BIKE LAYER";
+    const featLegendMap = Object.fromEntries((data.featured_routes_legend || []).map(f => [f.slug, f]));
+    const featPills = (insp.featured_routes || []).map(slug => {
+      const meta = featLegendMap[slug] || { label: slug, color: "#38bdf8" };
+      return `<span class="feat-pill"><span class="feat-dot" style="background:${meta.color}"></span>${escapeHtml(meta.label)}</span>`;
+    }).join("");
 
     card.innerHTML = `
       <div class="card-head">
         <div class="card-title-row">
           <h2 class="card-name"><span class="card-idx">L${lIdx + 1}</span>${escapeHtml(insp.name)}</h2>
-          <div style="display:flex;gap:5px;flex-shrink:0"><span class="badge badge-info">BIKE LAYER</span>${statusBadge}</div>
+          <div style="display:flex;gap:5px;flex-shrink:0"><span class="badge badge-info">${modeLabel}</span>${statusBadge}</div>
         </div>
         <div class="metrics">
           <span>paths <strong>${counts.paths || 0}</strong></span>
+          <span>sidepaths <strong>${subCounts.sidepath || 0}</strong></span>
+          <span>soft <strong>${subCounts.soft || 0}</strong></span>
           <span>lanes <strong>${counts.lanes || 0}</strong></span>
-          <span>total <strong>${insp.total_polylines || 0}</strong> lines</span>
+          <span>xwalks <strong>${counts.connectors || 0}</strong></span>
           <span>verts <strong>${insp.vertices_in_bbox || 0}</strong></span>
         </div>
+        ${featPills ? `<div class="feat-pills">${featPills}</div>` : ""}
       </div>
       <div class="map-wrap">
         <div class="route-map" id="map-${mapIdx}"></div>
@@ -1100,7 +1349,7 @@ function ensureModalMap() {
   });
   modalMap.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
   modalMap.on("style.load", applyModalRender);
-  attachHoverPopup(modalMap, ["gr-route-lines-layer", "gr-route-crossings-layer", "gr-insp-lines-layer"], modalHoverPopup);
+  attachHoverPopup(modalMap, ["gr-route-lines-layer", "gr-route-crossings-layer", ...GR_INSP_INTERACTIVE_LAYERS], modalHoverPopup);
 }
 
 function openLayerModal(inspection) {

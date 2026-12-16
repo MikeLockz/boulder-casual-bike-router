@@ -13,7 +13,7 @@ import networkx as nx
 GRAPH_CACHE_FORMAT_VERSION = 1
 
 # GRAPH_BUILD_VERSION should be bumped whenever the graph building or weighting logic in app.py changes.
-GRAPH_BUILD_VERSION = 16
+GRAPH_BUILD_VERSION = 17
 DEFAULT_BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS = "1.5"
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))

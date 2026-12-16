@@ -63,9 +63,10 @@ def post_route(api_base, start, end, waypoints=None, region="front_range", weigh
         return json.loads(resp.read().decode("utf-8"))
 
 
-def fetch_bike_routes(api_base, region="front_range"):
+def fetch_bike_routes(api_base, region="front_range", detail="full"):
+    url = f"{api_base.rstrip('/')}/bike-routes?region={region}&detail={detail}"
     req = urllib.request.Request(
-        f"{api_base.rstrip('/')}/bike-routes?region={region}",
+        url,
         headers={"User-Agent": "CorridorRegressionSuite/1.0"},
         method="GET",
     )
@@ -917,7 +918,7 @@ def main():
     layer_results = []
     if GOLDEN_LAYER_INSPECTIONS:
         try:
-            bike_routes_geojson = fetch_bike_routes(args.api_base)
+            bike_routes_geojson = fetch_bike_routes(args.api_base, detail="full")
         except Exception as exc:
             print(f"[FAIL] official bike routes layer fetch error: {exc}")
             bike_routes_geojson = None
@@ -925,10 +926,12 @@ def main():
             res = evaluate_layer_inspection(spec, bike_routes_geojson)
             layer_results.append(res)
             counts = res["counts"]
+            sub_counts = res.get("subtype_counts") or {}
             print(
                 f"[{res['status']}] {res['name']} | "
-                f"paths={counts['paths']} lanes={counts['lanes']} "
-                f"total={res['total_polylines']} verts={res['vertices_in_bbox']}"
+                f"paths={counts['paths']} (sidepath={sub_counts.get('sidepath', 0)} soft={sub_counts.get('soft', 0)}) "
+                f"lanes={counts['lanes']} xwalks={counts.get('connectors', 0)} "
+                f"featured={len(res.get('featured_routes') or [])} verts={res['vertices_in_bbox']}"
             )
             if res["errors"]:
                 for e in res["errors"]:

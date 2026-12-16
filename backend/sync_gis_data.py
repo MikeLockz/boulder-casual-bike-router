@@ -3,6 +3,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import tempfile
 import urllib.parse
 import urllib.request
@@ -253,6 +254,73 @@ def fetch_arcgis_geojson_pages(
 
 # --- Broomfield Normalizers (City GIS: priority 10) ---
 
+_BROOMFIELD_GENERIC_NAMES = {
+    "",
+    "none",
+    "null",
+    "n/a",
+    "unknown",
+    "field",
+    "new",
+    "bikeway",
+    "bikeway eastbound",
+    "bikeway westbound",
+    "bikeway northbound",
+    "bikeway southbound",
+    "neighborhood trail connection",
+}
+
+_TRAIL_NAME_ACRONYMS = {"us": "US", "sh": "SH", "co": "CO", "lobo": "LoBo", "nw": "NW", "ne": "NE", "sw": "SW", "se": "SE"}
+
+
+def _title_case_trail_name(raw_name):
+    text = re.sub(r"\s+", " ", str(raw_name or "").strip())
+    if not text:
+        return ""
+    if text != text.upper():
+        return text
+    words = []
+    for tok in text.split(" "):
+        low = tok.lower()
+        if low in _TRAIL_NAME_ACRONYMS:
+            words.append(_TRAIL_NAME_ACRONYMS[low])
+        elif "-" in tok:
+            parts = [
+                _TRAIL_NAME_ACRONYMS.get(p.lower(), p.capitalize())
+                for p in tok.split("-")
+            ]
+            words.append("-".join(parts))
+        else:
+            words.append(tok.capitalize())
+    return " ".join(words)
+
+
+def _extract_broomfield_trail_name(properties):
+    """Extract the best human-readable trail name from Broomfield Trails ArcGIS attributes."""
+    candidates = [
+        properties.get("SITE_NAME"),
+        properties.get("ALTERNATE_NAME"),
+        properties.get("USER_COMMENT"),
+    ]
+    historic = str(properties.get("HISTORIC_VALUES") or "")
+    match = re.search(r"System Name:\s*([^,]+)", historic)
+    if match:
+        candidates.append(match.group(1))
+
+    fallback_generic = None
+    for raw in candidates:
+        cleaned = re.sub(r"\s+", " ", str(raw or "").strip())
+        if not cleaned:
+            continue
+        low = cleaned.lower()
+        if low in _BROOMFIELD_GENERIC_NAMES:
+            if low == "neighborhood trail connection" and fallback_generic is None:
+                fallback_generic = "Neighborhood Trail"
+            continue
+        return _title_case_trail_name(cleaned)
+    return fallback_generic or "Unnamed Broomfield Trail"
+
+
 def normalize_broomfield_trail(feature):
     properties = feature.get("properties") or {}
     status = str(properties.get("STATUS") or "").strip().upper()
@@ -264,6 +332,7 @@ def normalize_broomfield_trail(feature):
         return None
 
     trail_type = str(properties.get("TRAIL_TYPE") or properties.get("BAT_TRAILTYPE") or "").strip()
+    bat_trail_type = str(properties.get("BAT_TRAILTYPE") or "").strip()
     surface_type = str(properties.get("BAT_SURTYPE") or "").strip()
     facility_types = {
         "multi-use path": "Multi-Use Path",
@@ -281,13 +350,17 @@ def normalize_broomfield_trail(feature):
         "FACILITYTYPE": facility_type,
         "BICYCLES": "Yes",
         "EBIKE": "Yes",
-        "NAME": properties.get("SITE_NAME") or properties.get("ALTERNATE_NAME") or "Unnamed Broomfield Trail",
+        "NAME": _extract_broomfield_trail_name(properties),
         "SOURCE_REGION": "broomfield",
         "SOURCE_PRIORITY": SOURCE_PRIORITY_CITY,
         "SOURCE_TRAIL_TYPE": trail_type,
+        "SOURCE_BAT_TRAILTYPE": bat_trail_type,
         "SOURCE_SURFACE_TYPE": surface_type,
         "COMFORT_CLASS": "soft_surface" if "soft" in surface_type.lower() else "hard_surface",
     }
+    raw_width = properties.get("WIDTH")
+    if isinstance(raw_width, (int, float)) and raw_width > 0:
+        normalized["WIDTH_FT"] = int(round(raw_width))
     return {
         "type": "Feature",
         "id": feature.get("id"),

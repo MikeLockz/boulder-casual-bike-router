@@ -1517,14 +1517,65 @@
           12,
           1.8,
           14,
-          2.8,
+          2.6,
           17,
-          4.2
+          4.0
         ],
         "line-opacity": 0.78,
         "line-dasharray": [
           2.5,
           2.0
+        ]
+      }
+    },
+    {
+      "id": "bike-routes-lanes-casing",
+      "type": "line",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "minzoom": 14,
+      "filter": [
+        "==",
+        [
+          "get",
+          "route_category"
+        ],
+        "lanes"
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "visible"
+      },
+      "paint": {
+        "line-color": "#0b1120",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          14,
+          4.4,
+          17,
+          6.8
+        ],
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          14,
+          0.0,
+          15,
+          0.55,
+          17,
+          0.78
         ]
       }
     },
@@ -1561,11 +1612,11 @@
           12,
           2.0,
           14,
-          3.0,
+          2.8,
           17,
-          4.6
+          4.4
         ],
-        "line-opacity": 0.85
+        "line-opacity": 0.86
       }
     },
     {
@@ -1603,9 +1654,222 @@
           14,
           3.6,
           17,
-          5.4
+          5.2
         ],
         "line-opacity": 0.92
+      }
+    },
+    {
+      "id": "bike-routes-connectors",
+      "type": "line",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "minzoom": 15,
+      "filter": [
+        "==",
+        [
+          "get",
+          "route_category"
+        ],
+        "connectors"
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "visible"
+      },
+      "paint": {
+        "line-color": "#38bdf8",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          15,
+          1.8,
+          17,
+          3.0
+        ],
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          15,
+          0.0,
+          16,
+          0.78
+        ],
+        "line-dasharray": [
+          1.0,
+          1.8
+        ]
+      }
+    },
+    {
+      "id": "bike-routes-soft-trails",
+      "type": "line",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "minzoom": 12,
+      "filter": [
+        "all",
+        [
+          "==",
+          [
+            "get",
+            "route_category"
+          ],
+          "paths"
+        ],
+        [
+          "==",
+          [
+            "get",
+            "path_subtype"
+          ],
+          "soft"
+        ],
+        [
+          "==",
+          [
+            "coalesce",
+            [
+              "get",
+              "featured_route"
+            ],
+            ""
+          ],
+          ""
+        ]
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "visible"
+      },
+      "paint": {
+        "line-color": "#e2b07e",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          1.4,
+          14,
+          2.4,
+          17,
+          3.8
+        ],
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          0.45,
+          13.5,
+          0.82,
+          16,
+          0.92
+        ],
+        "line-dasharray": [
+          1.6,
+          1.6
+        ]
+      }
+    },
+    {
+      "id": "bike-routes-sidepaths",
+      "type": "line",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "minzoom": 11,
+      "filter": [
+        "all",
+        [
+          "==",
+          [
+            "get",
+            "route_category"
+          ],
+          "paths"
+        ],
+        [
+          "==",
+          [
+            "get",
+            "path_subtype"
+          ],
+          "sidepath"
+        ],
+        [
+          "==",
+          [
+            "coalesce",
+            [
+              "get",
+              "featured_route"
+            ],
+            ""
+          ],
+          ""
+        ]
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "visible"
+      },
+      "paint": {
+        "line-color": "#22d3ee",
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11,
+          1.2,
+          14,
+          2.6,
+          17,
+          4.0
+        ],
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          11,
+          0.55,
+          13.5,
+          0.82,
+          16,
+          0.9
+        ],
+        "line-dasharray": [
+          4.0,
+          1.4
+        ]
       }
     },
     {
@@ -1614,12 +1878,51 @@
       "source": "bike-routes",
       "source-layer": "bike_routes",
       "filter": [
-        "==",
+        "all",
         [
-          "get",
-          "route_category"
+          "==",
+          [
+            "get",
+            "route_category"
+          ],
+          "paths"
         ],
-        "paths"
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "path_subtype"
+            ],
+            "paved"
+          ],
+          "soft"
+        ],
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "path_subtype"
+            ],
+            "paved"
+          ],
+          "sidepath"
+        ],
+        [
+          "==",
+          [
+            "coalesce",
+            [
+              "get",
+              "featured_route"
+            ],
+            ""
+          ],
+          ""
+        ]
       ],
       "layout": {
         "line-cap": "round",
@@ -1641,11 +1944,263 @@
           12,
           2.4,
           14,
-          3.6,
+          3.4,
           17,
-          5.4
+          5.0
         ],
-        "line-opacity": 0.92
+        "line-opacity": 0.9
+      }
+    },
+    {
+      "id": "bike-routes-featured-halo",
+      "type": "line",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "filter": [
+        "!=",
+        [
+          "coalesce",
+          [
+            "get",
+            "featured_route"
+          ],
+          ""
+        ],
+        ""
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "visible"
+      },
+      "paint": {
+        "line-color": [
+          "coalesce",
+          [
+            "get",
+            "featured_color"
+          ],
+          "#38bdf8"
+        ],
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          9,
+          3.6,
+          12,
+          6.4,
+          14,
+          8.6,
+          17,
+          11.4
+        ],
+        "line-opacity": 0.28,
+        "line-blur": 1.2
+      }
+    },
+    {
+      "id": "bike-routes-featured",
+      "type": "line",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "filter": [
+        "!=",
+        [
+          "coalesce",
+          [
+            "get",
+            "featured_route"
+          ],
+          ""
+        ],
+        ""
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "visible"
+      },
+      "paint": {
+        "line-color": [
+          "coalesce",
+          [
+            "get",
+            "featured_color"
+          ],
+          "#38bdf8"
+        ],
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          9,
+          1.8,
+          12,
+          3.0,
+          14,
+          4.2,
+          17,
+          5.8
+        ],
+        "line-opacity": 0.96
+      }
+    },
+    {
+      "id": "bike-routes-featured-labels",
+      "type": "symbol",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "minzoom": 12,
+      "filter": [
+        "all",
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "featured_route"
+            ],
+            ""
+          ],
+          ""
+        ],
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "label_name"
+            ],
+            ""
+          ],
+          ""
+        ]
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 320,
+        "text-field": [
+          "get",
+          "label_name"
+        ],
+        "text-font": [
+          "Noto Sans Bold"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          10.5,
+          15,
+          12.5,
+          17,
+          13.5
+        ],
+        "text-max-angle": 30,
+        "text-padding": 4,
+        "visibility": "visible"
+      },
+      "paint": {
+        "text-color": [
+          "coalesce",
+          [
+            "get",
+            "featured_color"
+          ],
+          "#e2e8f0"
+        ],
+        "text-halo-color": "rgba(11, 15, 23, 0.92)",
+        "text-halo-width": 1.8
+      }
+    },
+    {
+      "id": "bike-routes-labels",
+      "type": "symbol",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "minzoom": 14,
+      "filter": [
+        "all",
+        [
+          "==",
+          [
+            "coalesce",
+            [
+              "get",
+              "featured_route"
+            ],
+            ""
+          ],
+          ""
+        ],
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "label_name"
+            ],
+            ""
+          ],
+          ""
+        ],
+        [
+          "==",
+          [
+            "get",
+            "route_category"
+          ],
+          "paths"
+        ]
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 280,
+        "text-field": [
+          "get",
+          "label_name"
+        ],
+        "text-font": [
+          "Noto Sans Regular"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          14,
+          10.0,
+          17,
+          12.0
+        ],
+        "text-max-angle": 30,
+        "text-padding": 4,
+        "visibility": "visible"
+      },
+      "paint": {
+        "text-color": "#e2e8f0",
+        "text-halo-color": "rgba(11, 15, 23, 0.92)",
+        "text-halo-width": 1.5
       }
     },
     {
@@ -2854,9 +3409,17 @@
     "colorado_bike_map:theme": "dark",
     "colorado_bike_map:bike_routes_layers": [
       "bike-routes-designated",
+      "bike-routes-lanes-casing",
       "bike-routes-lanes",
       "bike-routes-protected",
-      "bike-routes-paths"
+      "bike-routes-connectors",
+      "bike-routes-soft-trails",
+      "bike-routes-sidepaths",
+      "bike-routes-paths",
+      "bike-routes-featured-halo",
+      "bike-routes-featured",
+      "bike-routes-featured-labels",
+      "bike-routes-labels"
     ]
   }
 }

@@ -53,9 +53,17 @@ const MAP_THEME_KEY = "colorado_bike_map_theme";
 const VALID_MAP_THEMES = new Set(["dark", "daylight"]);
 const OFFICIAL_BIKE_ROUTE_LAYER_IDS = [
     "bike-routes-designated",
+    "bike-routes-lanes-casing",
     "bike-routes-lanes",
     "bike-routes-protected",
-    "bike-routes-paths"
+    "bike-routes-connectors",
+    "bike-routes-soft-trails",
+    "bike-routes-sidepaths",
+    "bike-routes-paths",
+    "bike-routes-featured-halo",
+    "bike-routes-featured",
+    "bike-routes-featured-labels",
+    "bike-routes-labels"
 ];
 let currentMapTheme = VALID_MAP_THEMES.has(localStorage.getItem(MAP_THEME_KEY))
     ? localStorage.getItem(MAP_THEME_KEY)

@@ -20,9 +20,13 @@ INFRA_COLORS = {
 
 OFFICIAL_LAYER_COLORS = {
     "paths": "#38bdf8",
+    "sidepath": "#22d3ee",
+    "soft": "#e2b07e",
+    "connectors": "#38bdf8",
     "protected": "#6366f1",
     "lanes": "#60a5fa",
     "designated": "#c084fc",
+    "featured": "#f59e0b",
     "other": "#94a3b8",
 }
 
@@ -34,14 +38,49 @@ GOLDEN_LAYER_INSPECTIONS = [
         "center": [39.97833, -105.03452],
         "zoom": 17,
         "bbox": [39.9758, -105.0363, 39.9801, -105.0327],  # [south, west, north, east]
-        "min_paths_polylines": 5,
-        "max_paths_polylines": 10,
-        "min_lanes_polylines": 4,
-        "max_lanes_polylines": 8,
-        "min_total_vertices": 35,
+        "min_paths_polylines": 9,
+        "max_paths_polylines": 18,
+        "min_sidepath_polylines": 3,
+        "min_soft_polylines": 2,
+        "min_connector_polylines": 1,
+        "min_lanes_polylines": 2,
+        "max_lanes_polylines": 5,
+        "require_featured_routes": ["broomfield_trail"],
+        "min_total_vertices": 200,
         "description": (
-            "Verifies deduplicated Broomfield Bike_Lanes & trails, suppressed DRCOG/County "
-            "sidewalk & centerline duplicates, and smooth curved simplification."
+            "Verifies road-centerline bike lanes on Sheridan Pkwy & Lowell Blvd, Broomfield Trail "
+            "sidepaths, preserved Anthem Hilltop switchback curve, Siena soft-surface trails, and "
+            "z16+ crosswalk connectors."
+        ),
+    },
+    {
+        "id": "broomfield_lake_link_trails",
+        "name": "Broomfield — Lake Link Trail, Southeast Loop & Big Dry Creek",
+        "group": "broomfield",
+        "render_source": "pmtiles",
+        "center": [39.9365, -105.0550],
+        "zoom": 13,
+        "bbox": [39.9150, -105.0950, 39.9580, -105.0150],
+        "min_paths_polylines": 50,
+        "require_featured_routes": ["lake_link", "se_community_loop", "big_dry_creek", "broomfield_trail"],
+        "description": (
+            "Renders live bike-routes.pmtiles vector tiles to verify distinct color-coded highlighting "
+            "and labels for Lake Link Trail, Southeast Community Loop, Broomfield Trail, and Big Dry Creek Trail."
+        ),
+    },
+    {
+        "id": "boulder_official_loops",
+        "name": "Boulder — B-180 & B-360 Official Loops + Boulder Creek Path",
+        "group": "boulder",
+        "render_source": "pmtiles",
+        "center": [40.0220, -105.2550],
+        "zoom": 13,
+        "bbox": [39.9900, -105.2950, 40.0520, -105.2100],
+        "min_paths_polylines": 50,
+        "require_featured_routes": ["b180", "b360", "boulder_creek"],
+        "description": (
+            "Renders live bike-routes.pmtiles vector tiles to verify official Boulder B-180 & B-360 "
+            "loop overlays alongside Boulder Creek Path and Boulder's centerline bike lanes."
         ),
     },
 ]
@@ -461,7 +500,17 @@ def evaluate_layer_inspection(spec, bike_routes_geojson):
         except Exception:
             bike_routes_geojson = None
     south, west, north, east = [float(v) for v in spec["bbox"]]
-    counts = {"paths": 0, "protected": 0, "lanes": 0, "designated": 0, "other": 0}
+    counts = {
+        "paths": 0,
+        "protected": 0,
+        "lanes": 0,
+        "designated": 0,
+        "connectors": 0,
+        "featured": 0,
+        "other": 0,
+    }
+    subtype_counts = {"paved": 0, "sidepath": 0, "soft": 0, "crosswalk": 0}
+    featured_found = set()
     total_vertices_in_bbox = 0
     polylines_out = []
     errs = []
@@ -475,6 +524,12 @@ def evaluate_layer_inspection(spec, bike_routes_geojson):
             category = props.get("route_category") or "other"
             if category not in counts:
                 category = "other"
+            path_subtype = str(props.get("path_subtype") or "")
+            featured_route = str(props.get("featured_route") or "")
+            featured_tier = str(props.get("featured_tier") or "")
+            featured_color = str(props.get("featured_color") or "")
+            label_name = str(props.get("label_name") or "")
+            facility_type = str(props.get("FACILITYTYPE") or "")
             geom = feat.get("geometry") or {}
             gtype = geom.get("type")
             coords = geom.get("coordinates") or []
@@ -489,35 +544,62 @@ def evaluate_layer_inspection(spec, bike_routes_geojson):
                 if not intersects:
                     continue
                 counts[category] += 1
+                if path_subtype in subtype_counts:
+                    subtype_counts[path_subtype] += 1
+                if featured_route:
+                    featured_found.add(featured_route)
                 verts_in = sum(
                     1
                     for pt in line
                     if len(pt) >= 2 and west <= float(pt[0]) <= east and south <= float(pt[1]) <= north
                 )
                 total_vertices_in_bbox += verts_in
+                if spec.get("render_source") == "pmtiles":
+                    continue
                 for clipped in _extract_bbox_clipped_polylines(line, south, west, north, east):
                     if len(clipped) >= 2:
-                        polylines_out.append({
+                        item = {
                             "cat": category,
                             "verts": verts_in,
                             "c": clipped,
-                        })
+                        }
+                        if path_subtype:
+                            item["sub"] = path_subtype
+                        if featured_route:
+                            item["feat"] = featured_route
+                            item["ftier"] = featured_tier
+                            item["fcol"] = featured_color
+                        if label_name:
+                            item["lbl"] = label_name
+                        if facility_type:
+                            item["fac"] = facility_type
+                        polylines_out.append(item)
 
         if "min_paths_polylines" in spec and counts["paths"] < spec["min_paths_polylines"]:
             errs.append(f"paths={counts['paths']} < min {spec['min_paths_polylines']}")
         if "max_paths_polylines" in spec and counts["paths"] > spec["max_paths_polylines"]:
             errs.append(f"paths={counts['paths']} > max {spec['max_paths_polylines']} (duplicate trails/sidewalks)")
+        if "min_sidepath_polylines" in spec and subtype_counts["sidepath"] < spec["min_sidepath_polylines"]:
+            errs.append(f"sidepaths={subtype_counts['sidepath']} < min {spec['min_sidepath_polylines']}")
+        if "min_soft_polylines" in spec and subtype_counts["soft"] < spec["min_soft_polylines"]:
+            errs.append(f"soft_trails={subtype_counts['soft']} < min {spec['min_soft_polylines']}")
+        if "min_connector_polylines" in spec and counts["connectors"] < spec["min_connector_polylines"]:
+            errs.append(f"connectors={counts['connectors']} < min {spec['min_connector_polylines']}")
         if "min_lanes_polylines" in spec and counts["lanes"] < spec["min_lanes_polylines"]:
             errs.append(f"lanes={counts['lanes']} < min {spec['min_lanes_polylines']}")
         if "max_lanes_polylines" in spec and counts["lanes"] > spec["max_lanes_polylines"]:
             errs.append(f"lanes={counts['lanes']} > max {spec['max_lanes_polylines']} (duplicate bike lanes)")
         if "min_total_vertices" in spec and total_vertices_in_bbox < spec["min_total_vertices"]:
             errs.append(f"vertices={total_vertices_in_bbox} < min {spec['min_total_vertices']} (over-simplified)")
+        for req_feat in spec.get("require_featured_routes", []):
+            if req_feat not in featured_found:
+                errs.append(f"missing featured route '{req_feat}'")
 
     return {
         "id": spec["id"],
         "name": spec["name"],
         "group": spec.get("group", "broomfield"),
+        "render_source": spec.get("render_source", "geojson"),
         "description": spec.get("description", ""),
         "center": list(spec["center"]),
         "zoom": int(spec.get("zoom", 17)),
@@ -525,6 +607,8 @@ def evaluate_layer_inspection(spec, bike_routes_geojson):
         "status": "PASS" if not errs else "FAIL",
         "errors": errs,
         "counts": counts,
+        "subtype_counts": subtype_counts,
+        "featured_routes": sorted(featured_found),
         "total_polylines": sum(counts.values()),
         "vertices_in_bbox": total_vertices_in_bbox,
         "polylines": polylines_out,
