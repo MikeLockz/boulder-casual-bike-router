@@ -6,14 +6,17 @@ import pickle
 import gzip
 import tempfile
 import datetime
-import networkx as nx
+try:
+    import networkx as nx
+except Exception:
+    nx = None
 
 # --- Constants & Versioning ---
 # GRAPH_CACHE_FORMAT_VERSION should be bumped whenever the structure of the serialized bundle changes.
-GRAPH_CACHE_FORMAT_VERSION = 1
+GRAPH_CACHE_FORMAT_VERSION = 2
 
 # GRAPH_BUILD_VERSION should be bumped whenever the graph building or weighting logic in app.py changes.
-GRAPH_BUILD_VERSION = 17
+GRAPH_BUILD_VERSION = 18
 DEFAULT_BIKE_ROUTE_SIMPLIFICATION_TOLERANCE_METERS = "1.5"
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -50,7 +53,11 @@ UNIFIED_GRAPH_CONFIG = {
         os.path.join(BACKEND_DIR, "broomfield_bike_offstreet_data.json"),
         os.path.join(BACKEND_DIR, "boulder_county_bike_offstreet_data.json"),
         os.path.join(BACKEND_DIR, "drcog_bike_offstreet_data.json"),
+        os.path.join(BACKEND_DIR, "cotrex_bike_offstreet_data.json"),
     ],
+    "elevation_grid_file": os.path.join(BACKEND_DIR, "front_range_elevation_grid.bin"),
+    "drcog_counts_file": os.path.join(BACKEND_DIR, "drcog_bike_counts.json"),
+    "drcog_corridors_file": os.path.join(BACKEND_DIR, "drcog_active_corridors.json"),
     "playgrounds_cache_files": [
         os.path.join(BACKEND_DIR, "boulder_playground_data.json"),
         os.path.join(BACKEND_DIR, "broomfield_playground_data.json"),
@@ -155,7 +162,9 @@ DEFAULT_WEIGHTS = {
     "facility_protected_lane": 0.20,
     "facility_onstreet_lane": 0.55,
     "facility_bikeable_shoulder": 0.65,
-    "facility_contraflow": 0.45
+    "facility_contraflow": 0.45,
+    "hill_penalty": 1.0,
+    "signed_bike_route": 0.90,
 }
 
 # --- Cache Utilities ---
@@ -209,7 +218,14 @@ SOURCE_FILE_GROUPS = [
     ("osm_cache_file", "osm_cache_files"),
     ("stress_cache_file", "stress_cache_files"),
     ("offstreet_cache_file", "offstreet_cache_files"),
+    ("elevation_grid_file", "elevation_grid_files"),
 ]
+
+# Optional supplemental datasets that degrade gracefully if absent on disk
+OPTIONAL_SOURCE_BASENAMES = {
+    "cotrex_bike_offstreet_data.json",
+    "front_range_elevation_grid.bin",
+}
 
 
 def iter_configured_source_files(region_config, single_key, list_key):
@@ -242,16 +258,19 @@ def get_source_hashes(region_config):
 
 
 def _find_unhashed_configured_source(region_config, source_hashes):
-    """Return the first configured source filename whose SHA-256 hash is None, or None if all hashed cleanly."""
+    """Return the first required configured source filename whose SHA-256 hash is None, or None if all hashed cleanly."""
     for single_key, list_key in SOURCE_FILE_GROUPS:
         if region_config.get(list_key) is not None:
             entries = source_hashes.get(list_key) or []
             for entry in entries:
+                fname = entry.get("file") if isinstance(entry, dict) else list_key
+                if fname in OPTIONAL_SOURCE_BASENAMES:
+                    continue
                 if not isinstance(entry, dict) or not entry.get("sha256"):
-                    return entry.get("file") if isinstance(entry, dict) else list_key
+                    return fname
         else:
             filepath = region_config.get(single_key)
-            if filepath and not source_hashes.get(single_key):
+            if filepath and os.path.basename(filepath) not in OPTIONAL_SOURCE_BASENAMES and not source_hashes.get(single_key):
                 return os.path.basename(filepath)
     return None
 
@@ -287,7 +306,7 @@ def save_graph_bundle(
             "region_id": region_id,
             "created_at": created_at or datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "python_version": sys.version_info[:2],
-            "networkx_version": nx.__version__,
+            "networkx_version": nx.__version__ if nx is not None else "unknown",
             "source_file_hashes": source_hashes,
             "node_count": G.number_of_nodes() if G is not None else 0,
             "edge_count": G.number_of_edges() if G is not None else 0,
@@ -357,8 +376,9 @@ def load_graph_bundle(region_id, region_config, weights):
     # 2. Environment compatibility
     if tuple(metadata.get("python_version", [])) != sys.version_info[:2]:
         return None, f"python_version_mismatch: got {metadata.get('python_version')}, expected {sys.version_info[:2]}"
-    if metadata.get("networkx_version") != nx.__version__:
-        return None, f"networkx_version_mismatch: got {metadata.get('networkx_version')}, expected {nx.__version__}"
+    expected_nx = nx.__version__ if nx is not None else "unknown"
+    if metadata.get("networkx_version") != expected_nx:
+        return None, f"networkx_version_mismatch: got {metadata.get('networkx_version')}, expected {expected_nx}"
 
     # 3. Region metadata matching
     if metadata.get("region_id") != region_id:
@@ -378,27 +398,33 @@ def load_graph_bundle(region_id, region_config, weights):
             if not isinstance(expected_entries, list) or len(expected_entries) != len(paths):
                 return None, f"source_file_config_mismatch for {list_key}"
             for path, expected_entry in zip(paths, expected_entries):
-                if not os.path.exists(path):
-                    return None, f"source_file_missing: {os.path.basename(path)}"
-                current_hash = hash_file(path)
+                basename = os.path.basename(path)
                 expected_sha = expected_entry.get("sha256") if isinstance(expected_entry, dict) else None
+                if not os.path.exists(path):
+                    if basename in OPTIONAL_SOURCE_BASENAMES and expected_sha is None:
+                        continue
+                    return None, f"source_file_missing: {basename}"
+                current_hash = hash_file(path)
                 if (
                     not isinstance(expected_entry, dict)
-                    or expected_entry.get("file") != os.path.basename(path)
+                    or expected_entry.get("file") != basename
                     or not expected_sha
                     or not current_hash
                     or current_hash != expected_sha
                 ):
-                    return None, f"hash_mismatch for {os.path.basename(path)}"
+                    return None, f"hash_mismatch for {basename}"
         else:
             filepath = region_config.get(single_key)
             expected_hash = source_hashes.get(single_key)
             if filepath:
+                basename = os.path.basename(filepath)
                 if not os.path.exists(filepath):
-                    return None, f"source_file_missing: {os.path.basename(filepath)}"
+                    if basename in OPTIONAL_SOURCE_BASENAMES and expected_hash is None:
+                        continue
+                    return None, f"source_file_missing: {basename}"
                 current_hash = hash_file(filepath)
                 if not expected_hash or not current_hash or current_hash != expected_hash:
-                    return None, f"hash_mismatch for {os.path.basename(filepath)}"
+                    return None, f"hash_mismatch for {basename}"
             else:
                 if expected_hash is not None:
                     return None, f"source_file_config_mismatch for {single_key}"

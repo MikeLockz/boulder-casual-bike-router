@@ -303,7 +303,9 @@ let DEFAULT_WEIGHTS = {
     "stress_low": 0.7,
     "stress_high": 2.0,
     "offstreet_multiuse": 0.8,
-    "ebike_restricted": 1.0
+    "ebike_restricted": 1.0,
+    "hill_penalty": 1.0,
+    "signed_bike_route": 0.9
 };
 
 let SYSTEM_DEFAULT_WEIGHTS = {};
@@ -516,7 +518,9 @@ function fallbackLocalRendering() {
             { key: "stress_low", name: "Low Stress Modifier", desc: "Additional multiplier applied to low stress roads", icon: "fa-heart-circle-check", min: 0.5, max: 1.5, step: 0.1, val: 0.7 },
             { key: "stress_high", name: "High Stress Modifier", desc: "Additional penalty applied to high stress roads", icon: "fa-circle-exclamation", min: 1.0, max: 10.0, step: 0.5, val: 2.0 },
             { key: "offstreet_multiuse", name: "Multi-Use Path Modifier", desc: "Additional multiplier applied to off-street paths", icon: "fa-tree-city", min: 0.5, max: 1.5, step: 0.1, val: 0.8 },
-            { key: "ebike_restricted", name: "E-Bike Prohibited Penalty", desc: "Additional penalty applied if e-bikes are prohibited", icon: "fa-bolt-lightning", min: 1.0, max: 10.0, step: 0.5, val: 1.0 }
+            { key: "ebike_restricted", name: "E-Bike Prohibited Penalty", desc: "Additional penalty applied if e-bikes are prohibited", icon: "fa-bolt-lightning", min: 1.0, max: 10.0, step: 0.5, val: 1.0 },
+            { key: "hill_penalty", name: "Hill Avoidance", desc: "Uphill penalty strength for steep grades (>3% and >6%); 0 ignores hills", icon: "fa-mountain", min: 0.0, max: 3.0, step: 0.25, val: 1.0 },
+            { key: "signed_bike_route", name: "Signed Bike Routes", desc: "Modest preference bonus for OSM signed bicycle routes (LCN / RCN / NCN)", icon: "fa-signs-post", min: 0.7, max: 1.2, step: 0.05, val: 0.9 }
         ];
         slidersContainer.innerHTML = "";
         fallbacks.forEach(w => {
@@ -2290,6 +2294,7 @@ function clearRoute() {
     }
     updatePlaygroundStartText("Cedar Ave");
     clearInspectHighlight();
+    clearElevationProfile();
 
     // Reset history states
     if (typeof clearHistoryMapLayers === "function") {
@@ -2399,6 +2404,7 @@ async function calculateRoute() {
         document.getElementById("info-distance").textContent = `${distanceMiles} mi`;
         document.getElementById("info-cost").textContent = costScore;
         setCurrentRouteTitle(currentRouteTitle);
+        renderElevationProfile(data.elevation_summary, data.elevation_profile, data.segments);
         document.getElementById("route-info").classList.remove("hidden");
 
         // Render turn-by-turn directions dynamically
@@ -2457,10 +2463,21 @@ function drawRoute(segments) {
             restrictionBadge = `<br><span style="color: #ff9100; font-weight: bold;"><i class="fa-solid fa-bolt-lightning"></i> E-Bikes Prohibited</span>`;
         }
 
+        let signedRouteBadge = "";
+        if (segment.bike_route_name || segment.bike_route_network) {
+            const netLabel = segment.bike_route_network ? segment.bike_route_network.toUpperCase() : "ROUTE";
+            const routeText = segment.bike_route_name ? `${netLabel}: ${segment.bike_route_name}` : netLabel;
+            signedRouteBadge = `<br><span style="color: #38bdf8; font-weight: bold;"><i class="fa-solid fa-signs-post"></i> ${escapeHtml(routeText)}</span>`;
+        }
+
+        const gradeText = typeof segment.grade_pct === "number" && Number.isFinite(segment.grade_pct)
+            ? ` · Grade: ${segment.grade_pct > 0 ? "+" : ""}${segment.grade_pct.toFixed(1)}%`
+            : "";
+
         const tooltipHtml = `
             <strong>${escapeHtml(segment.name)}</strong><br>
-            Type: ${escapeHtml(formattedType)}${stressBadge}${offstreetBadge}${restrictionBadge}<br>
-            Length: ${lengthMeters}m (Cost Mult: ${segment.multiplier.toFixed(1)}x)
+            Type: ${escapeHtml(formattedType)}${stressBadge}${offstreetBadge}${signedRouteBadge}${restrictionBadge}<br>
+            Length: ${lengthMeters}m${gradeText} (Cost Mult: ${segment.multiplier.toFixed(1)}x)
         `;
 
         const feature = {
@@ -3905,6 +3922,43 @@ async function inspectEdge(latlng) {
         const isEbikeAllowed = edge.ebike_allowed !== "No";
         const bikesBadge = `<span style="color: ${isBikesAllowed ? '#64ffda' : '#ff1744'}; font-weight: 600;">${edge.bicycles_allowed}</span>`;
         const ebikeBadge = `<span style="color: ${isEbikeAllowed ? '#64ffda' : '#ff9100'}; font-weight: 600;">${edge.ebike_allowed}</span>`;
+
+        // Elevation & grade
+        const elevMeters = typeof edge.elevation_meters === "number" && Number.isFinite(edge.elevation_meters)
+            ? edge.elevation_meters
+            : null;
+        const gradePct = typeof edge.grade_pct === "number" && Number.isFinite(edge.grade_pct)
+            ? edge.grade_pct
+            : null;
+        const elevGradeBadge = elevMeters !== null
+            ? `<span style="color: #e2e8f0;">${Math.round(elevMeters)} m (${Math.round(elevMeters * 3.28084).toLocaleString()} ft)${gradePct !== null ? ` · <strong style="color:${gradePct > 6 ? '#f87171' : gradePct > 3 ? '#fbbf24' : '#34d399'}">${gradePct > 0 ? "+" : ""}${gradePct.toFixed(1)}%</strong>` : ""}</span>`
+            : `<span style="color: #94a3b8;">Unavailable</span>`;
+
+        // OSM Signed Bike Route
+        const signedRouteBadge = (edge.bike_route_name || edge.bike_route_network)
+            ? `<span style="color: #38bdf8; font-weight: 600;">${escapeHtml([edge.bike_route_network ? edge.bike_route_network.toUpperCase() : "", edge.bike_route_name || ""].filter(Boolean).join(" · "))}</span>`
+            : `<span style="color: #94a3b8;">None</span>`;
+
+        // COTREX Trail metadata (if matched)
+        let cotrexRow = "";
+        if (edge.cotrex_trail) {
+            const ct = edge.cotrex_trail;
+            const ctParts = [ct.name, ct.surface, ct.manager].filter(Boolean);
+            if (ct.plowed) ctParts.push(`plowed: ${ct.plowed}`);
+            if (ct.seasonality) ctParts.push(ct.seasonality);
+            cotrexRow = `<span><strong>COTREX Trail:</strong></span> <span style="color: #a7f3d0;">${escapeHtml(ctParts.join(" · "))}</span>`;
+        }
+
+        // DRCOG Bike Count & Active Corridor (calibration)
+        let drcogRow = "";
+        if (edge.drcog_bike_count) {
+            const dc = edge.drcog_bike_count;
+            drcogRow += `<span><strong>DRCOG Count:</strong></span> <span style="color: #fcd34d;">${Math.round(dc.median_daily_bikes || 0)} bikes/day (${escapeHtml(dc.name || "Station")}, ${Math.round(dc.distance_meters || 0)}m)</span>`;
+        }
+        if (edge.drcog_active_corridor) {
+            const ac = edge.drcog_active_corridor;
+            drcogRow += `<span><strong>DRCOG Corridor:</strong></span> <span style="color: #c4b5fd;">${escapeHtml(ac.name || "Active Corridor")}${ac.fac_type ? ` (${escapeHtml(ac.fac_type)})` : ""}</span>`;
+        }
         
         // Raw OSM tags table
         let tagsHtml = `<div style="margin-top: 8px; font-size: 11px; max-height: 120px; overflow-y: auto; border: 1px solid rgba(255,255,255,0.08); border-radius: 4px; padding: 4px; background: rgba(0,0,0,0.2);">`;
@@ -3944,6 +3998,10 @@ async function inspectEdge(latlng) {
                         <span><strong>Multiplier:</strong></span> <span style="font-weight: bold; color: #ffb300;">${edge.multiplier.toFixed(2)}x</span>
                         <span><strong>Stress Overlay:</strong></span> ${stressBadge}
                         <span><strong>Off-Street Overlay:</strong></span> ${offstreetBadge}
+                        <span><strong>Elevation / Grade:</strong></span> ${elevGradeBadge}
+                        <span><strong>Signed Route:</strong></span> ${signedRouteBadge}
+                        ${cotrexRow}
+                        ${drcogRow}
                         <span><strong>Bicycles Allowed:</strong></span> ${bikesBadge}
                         <span><strong>E-Bikes Allowed:</strong></span> ${ebikeBadge}
                     </div>
@@ -5834,6 +5892,7 @@ async function loadHistoryRouteOnMap(routeId) {
         if (tbtContainer) {
             tbtContainer.classList.add("hidden");
         }
+        clearElevationProfile();
         
         document.getElementById("route-info").classList.remove("hidden");
         
@@ -5850,4 +5909,228 @@ function clearHistoryMapLayers() {
     historyPolylines = [];
     updateDynamicOverlaySource("historyLine", "history-route-line", EMPTY_FEATURE_COLLECTION);
     updateDynamicOverlaySource("historyPoint", "history-route-point", EMPTY_FEATURE_COLLECTION);
+}
+
+
+// --- Elevation Profile Chart & Interactive Map Scrubbing ---
+
+let elevationScrubMarker = null;
+let activeElevationProfile = null;
+let activeElevationSegments = null;
+
+function clearElevationScrubMarker() {
+    if (elevationScrubMarker) {
+        removeMapMarker(elevationScrubMarker);
+        elevationScrubMarker = null;
+    }
+    const readout = document.getElementById("elevation-scrub-readout");
+    if (readout) readout.classList.add("hidden");
+    const crosshair = document.getElementById("elevation-scrub-line");
+    if (crosshair) crosshair.setAttribute("opacity", "0");
+    const dot = document.getElementById("elevation-scrub-dot");
+    if (dot) dot.setAttribute("opacity", "0");
+}
+
+function clearElevationProfile() {
+    clearElevationScrubMarker();
+    activeElevationProfile = null;
+    activeElevationSegments = null;
+    const box = document.getElementById("route-elevation-box");
+    if (box) box.classList.add("hidden");
+    const svg = document.getElementById("elevation-profile-svg");
+    if (svg) svg.innerHTML = "";
+}
+
+function _interpolateRouteCoordAtDistance(segments, targetDistMeters) {
+    if (!Array.isArray(segments) || segments.length === 0) return null;
+    let cum = 0;
+    for (const seg of segments) {
+        const len = Number(seg.length || 0);
+        const coords = seg.coords;
+        if (Array.isArray(coords) && coords.length >= 2) {
+            if (cum + len >= targetDistMeters || len <= 0) {
+                const t = len > 0 ? Math.max(0, Math.min(1, (targetDistMeters - cum) / len)) : 0;
+                const p0 = coords[0];
+                const p1 = coords[coords.length - 1];
+                return [
+                    p0[0] + (p1[0] - p0[0]) * t,
+                    p0[1] + (p1[1] - p0[1]) * t
+                ];
+            }
+        }
+        cum += len;
+    }
+    const lastSeg = segments[segments.length - 1];
+    if (lastSeg && Array.isArray(lastSeg.coords) && lastSeg.coords.length > 0) {
+        return lastSeg.coords[lastSeg.coords.length - 1];
+    }
+    return null;
+}
+
+function _elevationGradeColor(gradePct) {
+    const g = Number(gradePct || 0);
+    if (g > 6.0) return "#f87171";
+    if (g > 3.0) return "#fbbf24";
+    return "#34d399";
+}
+
+function renderElevationProfile(elevationSummary, elevationProfile, segments) {
+    const box = document.getElementById("route-elevation-box");
+    const svg = document.getElementById("elevation-profile-svg");
+    const wrap = document.getElementById("elevation-chart-wrap");
+    if (!box || !svg || !wrap) return;
+
+    if (
+        !elevationSummary ||
+        !Array.isArray(elevationProfile) ||
+        elevationProfile.length < 2
+    ) {
+        clearElevationProfile();
+        return;
+    }
+
+    clearElevationScrubMarker();
+    activeElevationProfile = elevationProfile;
+    activeElevationSegments = Array.isArray(segments) ? segments : [];
+
+    const M_TO_FT = 3.28084;
+    const ascentFt = Math.round((Number(elevationSummary.total_ascent_meters) || 0) * M_TO_FT);
+    const descentFt = Math.round((Number(elevationSummary.total_descent_meters) || 0) * M_TO_FT);
+    const maxGrade = Number(elevationSummary.max_grade_pct || 0);
+
+    const ascentEl = document.getElementById("info-elevation-ascent");
+    const descentEl = document.getElementById("info-elevation-descent");
+    const maxGradeEl = document.getElementById("info-elevation-max-grade");
+    if (ascentEl) {
+        ascentEl.textContent = `↑ ${ascentFt.toLocaleString()} ft`;
+        ascentEl.title = `${Math.round(elevationSummary.total_ascent_meters || 0)} m ascent`;
+    }
+    if (descentEl) {
+        descentEl.textContent = `↓ ${descentFt.toLocaleString()} ft`;
+        descentEl.title = `${Math.round(elevationSummary.total_descent_meters || 0)} m descent`;
+    }
+    if (maxGradeEl) {
+        maxGradeEl.textContent = `Max ${maxGrade.toFixed(1)}%`;
+    }
+
+    const W = 320;
+    const H = 92;
+    const padLeft = 4;
+    const padRight = 4;
+    const padTop = 14;
+    const padBottom = 16;
+    const plotW = W - padLeft - padRight;
+    const plotH = H - padTop - padBottom;
+
+    const totalDist = Math.max(1, Number(elevationProfile[elevationProfile.length - 1].distance_meters || 1));
+    let minE = Infinity;
+    let maxE = -Infinity;
+    elevationProfile.forEach(pt => {
+        const e = Number(pt.elevation_meters || 0);
+        if (e < minE) minE = e;
+        if (e > maxE) maxE = e;
+    });
+    const spanE = Math.max(15.0, maxE - minE);
+    const minPlotE = minE - spanE * 0.08;
+    const maxPlotE = maxE + spanE * 0.08;
+    const plotSpanE = Math.max(1, maxPlotE - minPlotE);
+
+    const pts = elevationProfile.map(pt => {
+        const x = padLeft + (Number(pt.distance_meters || 0) / totalDist) * plotW;
+        const y = padTop + (1 - (Number(pt.elevation_meters || 0) - minPlotE) / plotSpanE) * plotH;
+        return { x, y, raw: pt };
+    });
+
+    const areaPoints = [
+        `${pts[0].x.toFixed(1)},${(padTop + plotH).toFixed(1)}`,
+        ...pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`),
+        `${pts[pts.length - 1].x.toFixed(1)},${(padTop + plotH).toFixed(1)}`
+    ].join(" ");
+
+    let coloredLines = "";
+    for (let i = 1; i < pts.length; i++) {
+        const p0 = pts[i - 1];
+        const p1 = pts[i];
+        const stroke = _elevationGradeColor(p1.raw.grade_pct);
+        coloredLines += `<line x1="${p0.x.toFixed(1)}" y1="${p0.y.toFixed(1)}" x2="${p1.x.toFixed(1)}" y2="${p1.y.toFixed(1)}" stroke="${stroke}" stroke-width="2.2" stroke-linecap="round" />`;
+    }
+
+    const minFt = Math.round(minE * M_TO_FT);
+    const maxFt = Math.round(maxE * M_TO_FT);
+    const totalMi = (totalDist / 1609.344).toFixed(1);
+
+    svg.innerHTML = `
+        <defs>
+            <linearGradient id="elevAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32" />
+                <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.03" />
+            </linearGradient>
+        </defs>
+        <line x1="${padLeft}" y1="${padTop}" x2="${W - padRight}" y2="${padTop}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="3 3" />
+        <line x1="${padLeft}" y1="${padTop + plotH}" x2="${W - padRight}" y2="${padTop + plotH}" stroke="rgba(148,163,184,0.22)" />
+        <polygon points="${areaPoints}" fill="url(#elevAreaGrad)" />
+        ${coloredLines}
+        <text x="${padLeft + 2}" y="${padTop - 3}" fill="#94a3b8" font-size="9" font-family="system-ui, sans-serif">${maxFt.toLocaleString()} ft</text>
+        <text x="${padLeft + 2}" y="${H - 3}" fill="#64748b" font-size="9" font-family="system-ui, sans-serif">${minFt.toLocaleString()} ft</text>
+        <text x="${W - padRight - 2}" y="${H - 3}" text-anchor="end" fill="#64748b" font-size="9" font-family="system-ui, sans-serif">${totalMi} mi</text>
+        <line id="elevation-scrub-line" x1="0" y1="${padTop}" x2="0" y2="${padTop + plotH}" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="2 2" opacity="0" />
+        <circle id="elevation-scrub-dot" cx="0" cy="0" r="3.8" fill="#38bdf8" stroke="#ffffff" stroke-width="1.5" opacity="0" />
+    `;
+
+    const handleScrub = (clientX) => {
+        if (!activeElevationProfile || activeElevationProfile.length < 2) return;
+        const rect = wrap.getBoundingClientRect();
+        if (!rect.width) return;
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const idx = Math.round(ratio * (pts.length - 1));
+        const pt = pts[idx];
+        if (!pt) return;
+
+        const crosshair = document.getElementById("elevation-scrub-line");
+        const dot = document.getElementById("elevation-scrub-dot");
+        const readout = document.getElementById("elevation-scrub-readout");
+        if (crosshair) {
+            crosshair.setAttribute("x1", pt.x.toFixed(1));
+            crosshair.setAttribute("x2", pt.x.toFixed(1));
+            crosshair.setAttribute("opacity", "1");
+        }
+        if (dot) {
+            dot.setAttribute("cx", pt.x.toFixed(1));
+            dot.setAttribute("cy", pt.y.toFixed(1));
+            dot.setAttribute("opacity", "1");
+        }
+        if (readout) {
+            const mi = (Number(pt.raw.distance_meters || 0) / 1609.344).toFixed(2);
+            const ft = Math.round(Number(pt.raw.elevation_meters || 0) * M_TO_FT);
+            const g = Number(pt.raw.grade_pct || 0);
+            const gStr = `${g > 0 ? "+" : ""}${g.toFixed(1)}%`;
+            readout.textContent = `${mi} mi · ${ft.toLocaleString()} ft · ${gStr}`;
+            readout.classList.remove("hidden");
+        }
+
+        const coord = _interpolateRouteCoordAtDistance(activeElevationSegments, Number(pt.raw.distance_meters || 0));
+        if (coord && map) {
+            if (!elevationScrubMarker) {
+                const el = document.createElement("div");
+                el.className = "elevation-scrub-marker";
+                elevationScrubMarker = new maplibregl.Marker({ element: el, anchor: "center" })
+                    .setLngLat([coord[1], coord[0]])
+                    .addTo(map);
+            } else {
+                elevationScrubMarker.setLngLat([coord[1], coord[0]]);
+            }
+        }
+    };
+
+    wrap.onmousemove = (ev) => handleScrub(ev.clientX);
+    wrap.onmouseleave = () => clearElevationScrubMarker();
+    wrap.ontouchstart = (ev) => {
+        if (ev.touches && ev.touches[0]) handleScrub(ev.touches[0].clientX);
+    };
+    wrap.ontouchmove = (ev) => {
+        if (ev.touches && ev.touches[0]) handleScrub(ev.touches[0].clientX);
+    };
+    wrap.ontouchend = () => clearElevationScrubMarker();
+
+    box.classList.remove("hidden");
 }

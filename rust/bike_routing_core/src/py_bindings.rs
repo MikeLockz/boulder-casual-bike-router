@@ -19,13 +19,14 @@ pub struct PyRoutingGraph {
 #[pymethods]
 impl PyRoutingGraph {
     #[staticmethod]
-    #[pyo3(signature = (osm_files, stress_files, offstreet_files, weights=None))]
+    #[pyo3(signature = (osm_files, stress_files, offstreet_files, weights=None, elevation_grid_path=None))]
     fn build_from_files(
         py: Python<'_>,
         osm_files: Vec<String>,
         stress_files: Vec<String>,
         offstreet_files: Vec<String>,
         weights: Option<HashMap<String, f64>>,
+        elevation_grid_path: Option<String>,
     ) -> PyResult<Self> {
         let route_weights = match weights {
             Some(ref map) => RouteWeights::from_map(map),
@@ -33,7 +34,13 @@ impl PyRoutingGraph {
         };
         let graph = py
             .allow_threads(|| {
-                build_graph_from_files(&osm_files, &stress_files, &offstreet_files, &route_weights)
+                build_graph_from_files(
+                    &osm_files,
+                    &stress_files,
+                    &offstreet_files,
+                    &route_weights,
+                    elevation_grid_path.as_deref(),
+                )
             })
             .map_err(PyRuntimeError::new_err)?;
         Ok(Self {
@@ -148,6 +155,20 @@ impl PyRoutingGraph {
                     s.set_item("offstreet_type", seg.offstreet_type)?;
                     s.set_item("bicycles_allowed", seg.bicycles_allowed)?;
                     s.set_item("ebike_allowed", seg.ebike_allowed)?;
+                    s.set_item("grade_pct", (seg.grade_pct as f64 * 10.0).round() / 10.0)?;
+                    s.set_item("elevation_gain_m", (seg.elevation_gain_m as f64 * 10.0).round() / 10.0)?;
+                    if let Some(se) = seg.start_elevation_m {
+                        s.set_item("start_elevation_m", (se as f64 * 10.0).round() / 10.0)?;
+                    }
+                    if let Some(ee) = seg.end_elevation_m {
+                        s.set_item("end_elevation_m", (ee as f64 * 10.0).round() / 10.0)?;
+                    }
+                    if !seg.bike_route_network.is_empty() {
+                        s.set_item("bike_route_network", seg.bike_route_network)?;
+                    }
+                    if !seg.bike_route_name.is_empty() {
+                        s.set_item("bike_route_name", seg.bike_route_name)?;
+                    }
                     seg_list.append(s)?;
                 }
                 dict.set_item("ok", true)?;
@@ -225,6 +246,39 @@ impl PyRoutingGraph {
         ];
         dict.set_item("coords", coords)?;
         dict.set_item("distance_to_click_meters", edge.distance_to_click_meters)?;
+        dict.set_item("grade_pct", (edge.grade_pct as f64 * 10.0).round() / 10.0)?;
+        dict.set_item("elevation_gain_m", (edge.elevation_gain_m as f64 * 10.0).round() / 10.0)?;
+        dict.set_item(
+            "elevation_meters",
+            edge.elevation_meters
+                .map(|v| (v as f64 * 10.0).round() / 10.0),
+        )?;
+        dict.set_item(
+            "start_elevation_m",
+            edge.start_elevation_m
+                .map(|v| (v as f64 * 10.0).round() / 10.0),
+        )?;
+        dict.set_item(
+            "end_elevation_m",
+            edge.end_elevation_m
+                .map(|v| (v as f64 * 10.0).round() / 10.0),
+        )?;
+        dict.set_item(
+            "bike_route_network",
+            if edge.bike_route_network.is_empty() {
+                None
+            } else {
+                Some(edge.bike_route_network)
+            },
+        )?;
+        dict.set_item(
+            "bike_route_name",
+            if edge.bike_route_name.is_empty() {
+                None
+            } else {
+                Some(edge.bike_route_name)
+            },
+        )?;
         Ok(Some(dict.unbind()))
     }
 

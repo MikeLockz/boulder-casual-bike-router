@@ -43,6 +43,16 @@ BUNDLE_FILENAMES = (
     "front_range_corridor_osm_data.json",
 )
 
+# Phase 1 supplemental data files packed automatically when present in backend/.
+OPTIONAL_BUNDLE_FILENAMES = (
+    "cotrex_bike_offstreet_data.json",
+    "drcog_active_corridors.json",
+    "drcog_bike_counts.json",
+    "front_range_elevation_grid.bin",
+)
+
+ALL_BUNDLE_FILENAMES = tuple(sorted(set(BUNDLE_FILENAMES) | set(OPTIONAL_BUNDLE_FILENAMES)))
+
 # Canonical GIS property keep-lists when slimming pre-existing snapshots during pack.
 _SLIM_GIS_KEEP = {
     "boulder_bike_stress_data.json": (
@@ -289,10 +299,16 @@ def cmd_pack(args):
 
     file_hashes = {}
     uncompressed_bytes = 0
+    packed_filenames = list(BUNDLE_FILENAMES)
+    for opt_name in OPTIONAL_BUNDLE_FILENAMES:
+        if os.path.isfile(os.path.join(source_dir, opt_name)):
+            packed_filenames.append(opt_name)
+    packed_filenames = sorted(set(packed_filenames))
+
     with tempfile.TemporaryDirectory(prefix="front-range-bundle-pack-") as tmpdir:
         stage_dir = os.path.join(tmpdir, "stage")
         os.makedirs(stage_dir)
-        for filename in sorted(BUNDLE_FILENAMES):
+        for filename in packed_filenames:
             src = os.path.join(source_dir, filename)
             if not os.path.isfile(src):
                 raise FileNotFoundError(f"Required bundle source file missing: {src}")
@@ -307,7 +323,7 @@ def cmd_pack(args):
 
         tar_path = os.path.join(tmpdir, f"{tag}.tar")
         with tarfile.open(tar_path, "w:", format=tarfile.PAX_FORMAT) as archive:
-            for filename in sorted(BUNDLE_FILENAMES):
+            for filename in packed_filenames:
                 full_path = os.path.join(stage_dir, filename)
                 info = archive.gettarinfo(full_path, arcname=filename)
                 info.uid = 0

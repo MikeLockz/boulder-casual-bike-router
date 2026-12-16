@@ -3,12 +3,13 @@ use crate::classify::{
     infer_osm_roadway_stress, is_busy_highway_str, is_non_roadway_highway, is_safe_crossing_node,
     parse_lanes_strict, TravelDirection, HW_BUSY_BIT,
 };
+use crate::elevation::{compute_smoothed_edge_grade, ElevationGrid};
 use crate::geo::haversine_distance;
 use crate::graph::{CrossingRecord, Edge, NodeGridIndex, RoutingGraph};
 use crate::spatial::{OffstreetSpatialIndex, StressSpatialIndex};
 use crate::weights::{
-    FacilityCode, InfraType, OffstreetCode, RouteWeights, StressCode, FLAG_BICYCLES_PROHIBITED,
-    FLAG_DIVIDED_ARTERIAL_CROSSING, FLAG_EBIKE_PROHIBITED, FLAG_IS_MAJOR,
+    BikeRouteCode, FacilityCode, InfraType, OffstreetCode, RouteWeights, StressCode,
+    FLAG_BICYCLES_PROHIBITED, FLAG_DIVIDED_ARTERIAL_CROSSING, FLAG_EBIKE_PROHIBITED, FLAG_IS_MAJOR,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -177,8 +178,42 @@ struct PendingEdge {
     facility_type: String,
     offstreet_type: String,
     flags: u8,
+    bike_route_code: BikeRouteCode,
+    bike_route_name: String,
     tags_ref: TagsRef,
     keep_existing: bool,
+}
+
+fn extract_way_bike_route(tags: &HashMap<String, String>) -> (BikeRouteCode, String) {
+    let mut code = tags
+        .get("bike_route_network")
+        .map(|s| BikeRouteCode::from_str(s))
+        .unwrap_or(BikeRouteCode::None);
+    if code == BikeRouteCode::None {
+        if tags.get("ncn").map(|s| s.eq_ignore_ascii_case("yes")).unwrap_or(false)
+            || tags.contains_key("ncn_ref")
+        {
+            code = BikeRouteCode::Ncn;
+        } else if tags.get("rcn").map(|s| s.eq_ignore_ascii_case("yes")).unwrap_or(false)
+            || tags.contains_key("rcn_ref")
+        {
+            code = BikeRouteCode::Rcn;
+        } else if tags.get("lcn").map(|s| s.eq_ignore_ascii_case("yes")).unwrap_or(false)
+            || tags.contains_key("lcn_ref")
+        {
+            code = BikeRouteCode::Lcn;
+        }
+    }
+    let name = tags
+        .get("bike_route_name")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| tags.get("bike_route_ref").filter(|s| !s.trim().is_empty()))
+        .or_else(|| tags.get("ncn_ref").filter(|s| !s.trim().is_empty()))
+        .or_else(|| tags.get("rcn_ref").filter(|s| !s.trim().is_empty()))
+        .or_else(|| tags.get("lcn_ref").filter(|s| !s.trim().is_empty()))
+        .cloned()
+        .unwrap_or_default();
+    (code, name)
 }
 
 #[derive(Clone, Copy)]
@@ -254,10 +289,19 @@ pub fn build_graph_from_files(
     stress_files: &[String],
     offstreet_files: &[String],
     weights: &RouteWeights,
+    elevation_grid_path: Option<&str>,
 ) -> Result<RoutingGraph, String> {
-    // Load OSM, Stress GIS, and Offstreet GIS files in parallel.
-    let (osm_res, (stress_idx, offstreet_idx)) = rayon::join(
-        || load_merged_osm(osm_files),
+    // Load OSM, Elevation Grid, Stress GIS, and Offstreet GIS files in parallel.
+    let ((osm_res, elev_res), (stress_idx, offstreet_idx)) = rayon::join(
+        || {
+            rayon::join(
+                || load_merged_osm(osm_files),
+                || match elevation_grid_path {
+                    Some(p) if !p.is_empty() => ElevationGrid::load(p),
+                    _ => Ok(None),
+                },
+            )
+        },
         || {
             rayon::join(
                 || load_stress_index(stress_files),
@@ -267,6 +311,7 @@ pub fn build_graph_from_files(
     );
 
     let (osm_nodes, osm_ways) = osm_res?;
+    let elevation_grid = elev_res?;
 
     // Phase 1: Parse node flags, safe crossings, node_highways, and 4-lane ways.
     let mut safe_crossing_nodes: FxHashSet<i64> = FxHashSet::default();
@@ -368,6 +413,7 @@ pub fn build_graph_from_files(
             let highway = way.tags.get("highway").map(|s| s.as_str()).unwrap_or("");
             let is_roadway = !is_non_roadway_highway(highway);
             let oneway_raw = way.tags.get("oneway").map(|s| s.as_str()).unwrap_or("");
+            let (bike_route_code, bike_route_name) = extract_way_bike_route(&way.tags);
 
             if is_four_lane {
                 if infra_type != InfraType::Blocked && multiplier < 100_000.0 {
@@ -418,6 +464,8 @@ pub fn build_graph_from_files(
                                 facility_type: facility_str.clone(),
                                 offstreet_type: offstreet_str.clone(),
                                 flags,
+                                bike_route_code,
+                                bike_route_name: bike_route_name.clone(),
                                 tags_ref: TagsRef::Way(way_idx),
                                 keep_existing: false,
                             });
@@ -473,6 +521,8 @@ pub fn build_graph_from_files(
                             facility_type: "None".to_string(),
                             offstreet_type: "None".to_string(),
                             flags,
+                            bike_route_code: BikeRouteCode::None,
+                            bike_route_name: String::new(),
                             tags_ref: TagsRef::Node(nid),
                             keep_existing: true,
                         });
@@ -560,6 +610,8 @@ pub fn build_graph_from_files(
                             facility_type: facility_str.clone(),
                             offstreet_type: offstreet_str.clone(),
                             flags,
+                            bike_route_code,
+                            bike_route_name: bike_route_name.clone(),
                             tags_ref: TagsRef::Way(way_idx),
                             keep_existing: false,
                         });
@@ -580,6 +632,8 @@ pub fn build_graph_from_files(
                             facility_type: facility_str,
                             offstreet_type: offstreet_str,
                             flags,
+                            bike_route_code,
+                            bike_route_name: bike_route_name.clone(),
                             tags_ref: TagsRef::Way(way_idx),
                             keep_existing: false,
                         });
@@ -595,38 +649,46 @@ pub fn build_graph_from_files(
     let mut node_key_to_raw: FxHashMap<(i64, u8), u32> = FxHashMap::default();
     let mut raw_lat: Vec<f64> = Vec::new();
     let mut raw_lon: Vec<f64> = Vec::new();
+    let mut raw_elev: Vec<f32> = Vec::new();
 
     let mut edge_map: FxHashMap<(u32, u32), Edge> = FxHashMap::default();
     let mut name_interner = StringInterner::new();
     let mut stress_interner = StringInterner::new();
     let mut facility_interner = StringInterner::new();
     let mut offstreet_interner = StringInterner::new();
+    let mut bike_route_name_interner = StringInterner::new();
 
-    // Pre-seed "None" at index 0 for readability
+    // Pre-seed "None" / "" at index 0 for readability
     stress_interner.intern("None");
     facility_interner.intern("None");
     offstreet_interner.intern("None");
+    bike_route_name_interner.intern("");
 
     // Deduplicate tag sets by Way index or Node id
     let mut tag_sets: Vec<Vec<(String, String)>> = vec![Vec::new()]; // 0 = empty tags
     let mut way_tags_id: FxHashMap<usize, u32> = FxHashMap::default();
     let mut node_tags_id: FxHashMap<i64, u32> = FxHashMap::default();
 
-    let mut get_or_add_node = |key: (i64, u8), lat: f64, lon: f64| -> u32 {
+    let mut get_or_add_node = |key: (i64, u8), lat: f64, lon: f64| -> (u32, f32) {
         if let Some(&id) = node_key_to_raw.get(&key) {
-            return id;
+            return (id, raw_elev[id as usize]);
         }
         let id = raw_lat.len() as u32;
         raw_lat.push(lat);
         raw_lon.push(lon);
+        let elev = elevation_grid
+            .as_ref()
+            .and_then(|g| g.sample(lat, lon))
+            .unwrap_or(f32::NAN);
+        raw_elev.push(elev);
         node_key_to_raw.insert(key, id);
-        id
+        (id, elev)
     };
 
     for way_edges in per_way_edges {
         for pe in way_edges {
-            let u = get_or_add_node(pe.u_key, pe.u_lat, pe.u_lon);
-            let v = get_or_add_node(pe.v_key, pe.v_lat, pe.v_lon);
+            let (u, elev_u) = get_or_add_node(pe.u_key, pe.u_lat, pe.u_lon);
+            let (v, elev_v) = get_or_add_node(pe.v_key, pe.v_lat, pe.v_lon);
 
             if pe.keep_existing && edge_map.contains_key(&(u, v)) {
                 continue;
@@ -671,6 +733,18 @@ pub fn build_graph_from_files(
             let bikestress_id = stress_interner.intern(&pe.bikestress) as u16;
             let facility_type_id = facility_interner.intern(&pe.facility_type) as u16;
             let offstreet_type_id = offstreet_interner.intern(&pe.offstreet_type) as u16;
+            let bike_route_name_id = bike_route_name_interner.intern(&pe.bike_route_name) as u32;
+
+            let is_crossing = matches!(
+                pe.infra_type,
+                InfraType::CrossingSafe | InfraType::CrossingUnsafe
+            );
+            let (grade_pct, elevation_gain_m) = compute_smoothed_edge_grade(
+                elev_u,
+                elev_v,
+                pe.length,
+                is_crossing,
+            );
 
             let edge = Edge {
                 source: u,
@@ -687,6 +761,10 @@ pub fn build_graph_from_files(
                 facility_type_id,
                 offstreet_type_id,
                 flags: pe.flags,
+                grade_pct,
+                elevation_gain_m,
+                bike_route_code: pe.bike_route_code,
+                bike_route_name_id,
             };
             edge_map.insert((u, v), edge);
         }
@@ -768,12 +846,14 @@ pub fn build_graph_from_files(
     let mut old_to_new: Vec<u32> = vec![u32::MAX; raw_n];
     let mut node_lat: Vec<f64> = Vec::with_capacity(largest_count as usize);
     let mut node_lon: Vec<f64> = Vec::with_capacity(largest_count as usize);
+    let mut node_elevation_m: Vec<f32> = Vec::with_capacity(largest_count as usize);
     for i in 0..raw_n {
         if raw_n == 0 || dsu.find(i as u32) == largest_root {
             let new_id = node_lat.len() as u32;
             old_to_new[i] = new_id;
             node_lat.push(raw_lat[i]);
             node_lon.push(raw_lon[i]);
+            node_elevation_m.push(raw_elev[i]);
         }
     }
 
@@ -822,6 +902,7 @@ pub fn build_graph_from_files(
     Ok(RoutingGraph {
         node_lat,
         node_lon,
+        node_elevation_m,
         adj_offsets,
         edges: kept_edges,
         in_offsets,
@@ -830,6 +911,7 @@ pub fn build_graph_from_files(
         bikestress_strings: stress_interner.items,
         facility_strings: facility_interner.items,
         offstreet_strings: offstreet_interner.items,
+        bike_route_names: bike_route_name_interner.items,
         tag_sets,
         node_grid,
         crossings,

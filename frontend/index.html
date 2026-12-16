@@ -501,6 +501,22 @@
                             <span class="value" id="info-cost">-</span>
                         </div>
                     </div>
+
+                    <!-- Elevation Summary & Interactive Profile -->
+                    <div id="route-elevation-box" class="elevation-profile-box hidden">
+                        <div class="elevation-summary-row">
+                            <span class="elev-stat" title="Total Ascent / Descent">
+                                <i class="fa-solid fa-mountain"></i>
+                                <span id="info-elevation-ascent">↑ 0 ft</span>
+                                <span id="info-elevation-descent" class="elev-descent">↓ 0 ft</span>
+                            </span>
+                            <span class="elev-max-grade" id="info-elevation-max-grade">Max 0.0%</span>
+                        </div>
+                        <div class="elevation-chart-wrap" id="elevation-chart-wrap">
+                            <svg id="elevation-profile-svg" class="elevation-profile-svg" viewBox="0 0 320 92" preserveAspectRatio="none" role="img" aria-label="Route elevation profile"></svg>
+                            <div id="elevation-scrub-readout" class="elevation-scrub-readout hidden"></div>
+                        </div>
+                    </div>
                     
                     <button id="btn-start-nav" class="btn btn-nav"><i class="fa-solid fa-location-arrow"></i> Start Navigation</button>
                     

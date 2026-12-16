@@ -67,8 +67,38 @@ from analytics_summary import (
     verify_analytics_summary_auth,
 )
 from map_tiles import create_map_tiles_blueprint, get_map_config_metadata
+from elevation_grid import (
+    ElevationGrid,
+    build_route_elevation_data,
+    compute_grade_modifier,
+    compute_smoothed_edge_grade,
+)
+from calibration_index import get_calibration_index
 
 app.register_blueprint(create_map_tiles_blueprint())
+
+
+def _extract_way_bike_route(tags):
+    """Extract (bike_route_network, bike_route_name) matching Rust builder.rs."""
+    if not tags:
+        return "", ""
+    raw_net = str(tags.get("bike_route_network") or "").strip().lower()
+    if raw_net not in {"lcn", "rcn", "ncn"}:
+        if str(tags.get("ncn") or "").strip().lower() == "yes" or tags.get("ncn_ref"):
+            raw_net = "ncn"
+        elif str(tags.get("rcn") or "").strip().lower() == "yes" or tags.get("rcn_ref"):
+            raw_net = "rcn"
+        elif str(tags.get("lcn") or "").strip().lower() == "yes" or tags.get("lcn_ref"):
+            raw_net = "lcn"
+        else:
+            raw_net = ""
+    route_name = ""
+    for k in ("bike_route_name", "bike_route_ref", "ncn_ref", "rcn_ref", "lcn_ref"):
+        val = str(tags.get(k) or "").strip()
+        if val:
+            route_name = val
+            break
+    return raw_net, route_name
 
 try:
     import bike_routing_core as _rust_routing
@@ -1665,11 +1695,14 @@ def _build_graph_rust(region_id, config, weights):
     print(f"[Rust Cache] Cache miss for {region_id}. Reason: {miss_reason}. Building in Rust...")
 
     try:
+        elev_file = config.get("elevation_grid_file")
+        elev_path = elev_file if (elev_file and os.path.exists(elev_file)) else None
         rust_graph = _rust_routing.RustRoutingGraph.build_from_files(
             osm_files,
             [p for p in stress_files if os.path.exists(p)],
             [p for p in offstreet_files if os.path.exists(p)],
             {k: float(v) for k, v in (weights or DEFAULT_WEIGHTS).items()},
+            elev_path,
         )
     except Exception as e:
         print(f"CRITICAL ERROR: Rust graph build failed for {region_id}: {e}")
@@ -1810,6 +1843,17 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
             print(f"Error building off-street spatial index for {region_id}: {e}")
             offstreet_spatial_index = None
 
+    # Load optional compact elevation grid for directional grade & route profiles
+    elevation_grid = None
+    elev_file = config.get("elevation_grid_file")
+    if elev_file and os.path.exists(elev_file):
+        try:
+            elevation_grid = ElevationGrid.load(elev_file)
+            print(f"Elevation grid loaded successfully for {region_id} ({elevation_grid.rows}x{elevation_grid.cols}).")
+        except Exception as e:
+            print(f"Error loading elevation grid for {region_id}: {e}")
+            elevation_grid = None
+
     # Phase 1: Parse nodes & map network topology for crossings
     node_highways = {}
     safe_crossing_nodes = set()
@@ -1818,9 +1862,11 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
     for element in data.get("elements", []):
         if element.get("type") == "node":
             node_id = element["id"]
+            elev_m = elevation_grid.sample(element["lat"], element["lon"]) if elevation_grid is not None else None
             nodes[node_id] = {
                 "lat": element["lat"],
                 "lon": element["lon"],
+                "elevation_m": elev_m,
                 "tags": element.get("tags", {})
             }
             node_tags = element.get("tags", {})
@@ -1935,6 +1981,7 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
             way_name = tags.get("name", "Unnamed Path")
             is_major_way = compute_is_major_from_tags(tags)
             is_roadway = tags.get("highway", "") not in NON_ROADWAY_HIGHWAYS
+            bike_route_network, bike_route_name = _extract_way_bike_route(tags)
             
             if way_id in four_lane_ways:
                 # Reconstruct parallel sides for 4+ lane way (only if not blocked)
@@ -1948,10 +1995,10 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                             u_side2 = f"{u}_side2"
                             v_side2 = f"{v}_side2"
                             
-                            G.add_node(u_side1, lat=nodes[u]["lat"], lon=nodes[u]["lon"])
-                            G.add_node(v_side1, lat=nodes[v]["lat"], lon=nodes[v]["lon"])
-                            G.add_node(u_side2, lat=nodes[u]["lat"], lon=nodes[u]["lon"])
-                            G.add_node(v_side2, lat=nodes[v]["lat"], lon=nodes[v]["lon"])
+                            G.add_node(u_side1, lat=nodes[u]["lat"], lon=nodes[u]["lon"], elevation_m=nodes[u].get("elevation_m"))
+                            G.add_node(v_side1, lat=nodes[v]["lat"], lon=nodes[v]["lon"], elevation_m=nodes[v].get("elevation_m"))
+                            G.add_node(u_side2, lat=nodes[u]["lat"], lon=nodes[u]["lon"], elevation_m=nodes[u].get("elevation_m"))
+                            G.add_node(v_side2, lat=nodes[v]["lat"], lon=nodes[v]["lon"], elevation_m=nodes[v].get("elevation_m"))
                             
                             dist = haversine_distance((nodes[u]["lat"], nodes[u]["lon"]), (nodes[v]["lat"], nodes[v]["lon"]))
                             edge_infra_type = infra_type
@@ -1999,7 +2046,20 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                             weight = dist * edge_multiplier
 
                             direction = _bike_edge_direction(tags, edge_infra_type, facility_type)
-                            edge_attrs = dict(
+                            is_crossing_edge = edge_infra_type in {"crossing_safe", "crossing_unsafe"}
+                            fwd_grade, fwd_gain = compute_smoothed_edge_grade(
+                                nodes[u].get("elevation_m"),
+                                nodes[v].get("elevation_m"),
+                                dist,
+                                is_crossing=is_crossing_edge,
+                            )
+                            rev_grade, rev_gain = compute_smoothed_edge_grade(
+                                nodes[v].get("elevation_m"),
+                                nodes[u].get("elevation_m"),
+                                dist,
+                                is_crossing=is_crossing_edge,
+                            )
+                            base_edge_attrs = dict(
                                 weight=weight,
                                 length=dist,
                                 type=edge_infra_type,
@@ -2010,16 +2070,20 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                                 offstreet_type=offstreet_type,
                                 bicycles_allowed=bicycles_allowed,
                                 ebike_allowed=ebike_allowed,
+                                bike_route_network=bike_route_network,
+                                bike_route_name=bike_route_name,
                                 way_id=way_id,
                                 is_major=is_major_way,
                                 tags=tags,
                             )
                             if direction in ("both", "forward"):
-                                G.add_edge(u_side1, v_side1, **edge_attrs)
-                                G.add_edge(u_side2, v_side2, **edge_attrs)
+                                fwd_attrs = dict(base_edge_attrs, grade_pct=fwd_grade, elevation_gain_m=fwd_gain)
+                                G.add_edge(u_side1, v_side1, **fwd_attrs)
+                                G.add_edge(u_side2, v_side2, **fwd_attrs)
                             if direction in ("both", "reverse"):
-                                G.add_edge(v_side1, u_side1, **edge_attrs)
-                                G.add_edge(v_side2, u_side2, **edge_attrs)
+                                rev_attrs = dict(base_edge_attrs, grade_pct=rev_grade, elevation_gain_m=rev_gain)
+                                G.add_edge(v_side1, u_side1, **rev_attrs)
+                                G.add_edge(v_side2, u_side2, **rev_attrs)
                 
                 # Connect side1 and side2 at each node on this way
                 is_divided_carriageway = str(tags.get("oneway", "")).strip().lower() in {"yes", "1", "true", "-1"}
@@ -2051,14 +2115,19 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                             
                         if not G.has_edge(nid_side1, nid_side2):
                             crossing_name = f"{way_name} Crossing"
-                            G.add_node(nid_side1, lat=nodes[nid]["lat"], lon=nodes[nid]["lon"])
-                            G.add_node(nid_side2, lat=nodes[nid]["lat"], lon=nodes[nid]["lon"])
+                            nid_elev = nodes[nid].get("elevation_m")
+                            G.add_node(nid_side1, lat=nodes[nid]["lat"], lon=nodes[nid]["lon"], elevation_m=nid_elev)
+                            G.add_node(nid_side2, lat=nodes[nid]["lat"], lon=nodes[nid]["lon"], elevation_m=nid_elev)
                             G.add_edge(nid_side1, nid_side2,
                                        weight=weight_crossing,
                                        length=length_crossing,
                                        type=crossing_type,
                                        multiplier=crossing_multiplier,
                                        name=crossing_name,
+                                       grade_pct=0.0,
+                                       elevation_gain_m=0.0,
+                                       bike_route_network="",
+                                       bike_route_name="",
                                        way_id=None,
                                        divided_arterial_crossing=is_divided_carriageway,
                                        tags=nodes[nid].get("tags", {}))
@@ -2068,6 +2137,10 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                                        type=crossing_type,
                                        multiplier=crossing_multiplier,
                                        name=crossing_name,
+                                       grade_pct=0.0,
+                                       elevation_gain_m=0.0,
+                                       bike_route_network="",
+                                       bike_route_name="",
                                        way_id=None,
                                        divided_arterial_crossing=is_divided_carriageway,
                                        tags=nodes[nid].get("tags", {}))
@@ -2108,8 +2181,8 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                                 else:
                                     v_name = f"{v}_side2"
                                     
-                        G.add_node(u_name, lat=nodes[u]["lat"], lon=nodes[u]["lon"])
-                        G.add_node(v_name, lat=nodes[v]["lat"], lon=nodes[v]["lon"])
+                        G.add_node(u_name, lat=nodes[u]["lat"], lon=nodes[u]["lon"], elevation_m=nodes[u].get("elevation_m"))
+                        G.add_node(v_name, lat=nodes[v]["lat"], lon=nodes[v]["lon"], elevation_m=nodes[v].get("elevation_m"))
                         
                         dist = haversine_distance((nodes[u]["lat"], nodes[u]["lon"]), (nodes[v]["lat"], nodes[v]["lon"]))
                         edge_infra_type = infra_type
@@ -2156,7 +2229,20 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                         weight = dist * edge_multiplier
                         
                         direction = _bike_edge_direction(tags, edge_infra_type, facility_type)
-                        edge_attrs = dict(
+                        is_crossing_edge = edge_infra_type in {"crossing_safe", "crossing_unsafe"}
+                        fwd_grade, fwd_gain = compute_smoothed_edge_grade(
+                            nodes[u].get("elevation_m"),
+                            nodes[v].get("elevation_m"),
+                            dist,
+                            is_crossing=is_crossing_edge,
+                        )
+                        rev_grade, rev_gain = compute_smoothed_edge_grade(
+                            nodes[v].get("elevation_m"),
+                            nodes[u].get("elevation_m"),
+                            dist,
+                            is_crossing=is_crossing_edge,
+                        )
+                        base_edge_attrs = dict(
                             weight=weight,
                             length=dist,
                             type=edge_infra_type,
@@ -2167,14 +2253,16 @@ def build_graph(region_id=UNIFIED_GRAPH_ID, weights=None):
                             offstreet_type=offstreet_type,
                             bicycles_allowed=bicycles_allowed,
                             ebike_allowed=ebike_allowed,
+                            bike_route_network=bike_route_network,
+                            bike_route_name=bike_route_name,
                             way_id=way_id,
                             is_major=is_major_way,
                             tags=tags,
                         )
                         if direction in ("both", "forward"):
-                            G.add_edge(u_name, v_name, **edge_attrs)
+                            G.add_edge(u_name, v_name, **dict(base_edge_attrs, grade_pct=fwd_grade, elevation_gain_m=fwd_gain))
                         if direction in ("both", "reverse"):
-                            G.add_edge(v_name, u_name, **edge_attrs)
+                            G.add_edge(v_name, u_name, **dict(base_edge_attrs, grade_pct=rev_grade, elevation_gain_m=rev_gain))
 
     # Get largest connected component to ensure routes are reachable
     if len(G) > 0:
@@ -2458,6 +2546,9 @@ _BIKE_ROUTE_GENERIC_LABELS = {
     "unnamed route",
     "unnamed street",
     "unnamed broomfield trail",
+    "not applicable",
+    "multi-use path",
+    "drcog active corridor",
     "broomfield bike lane",
     "broomfield on-street bike lane",
     "broomfield multi-use path",
@@ -2543,6 +2634,90 @@ BIKE_ROUTE_FACILITY_CATEGORY = {
 
 def bike_route_display_category(facility_type):
     return BIKE_ROUTE_FACILITY_CATEGORY.get(facility_type, "other")
+
+
+# Road-map-style progressive disclosure hierarchy (1 = Regional Spine -> 5 = Micro Connectors)
+BIKE_TIER_MIN_ZOOM = {
+    1: 8,   # Regional Spine & Official Loops (US 36, Boulder Creek, Coal Creek, Big Dry Creek, LoBo, B-180/B-360)
+    2: 10,  # Major Arterials & High-Usage Corridors (DRCOG Active Corridors, Protected Lanes, >=150 daily bikes)
+    3: 12,  # Secondary Network (Named Paved Paths, Sidepaths, On-Street Bike Lanes, ATC/active soft or designated)
+    4: 13,  # Local & Soft Network (Unnamed local paths, Soft Surface Trails, Designated Bike Routes)
+    5: 15,  # Micro-detail (Trail Crosswalk Connectors)
+}
+BIKE_TIER_HIGH_DAILY_BIKES = 150.0
+BIKE_TIER_MODERATE_DAILY_BIKES = 75.0
+
+
+def _parse_bike_width_ft(raw_value):
+    if raw_value in (None, ""):
+        return 0.0
+    try:
+        val = float(raw_value)
+        return val if math.isfinite(val) and val > 0.0 else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _sample_bike_line_points(line):
+    """Return 1-3 interior (lon, lat) probe points along a polyline for spatial calibration lookups."""
+    n = len(line)
+    if n < 2:
+        return []
+    if n == 2:
+        return [
+            (
+                (float(line[0][0]) + float(line[1][0])) * 0.5,
+                (float(line[0][1]) + float(line[1][1])) * 0.5,
+            )
+        ]
+    idxs = sorted({max(1, n // 4), n // 2, min(n - 2, (3 * n) // 4)})
+    return [(float(line[i][0]), float(line[i][1])) for i in idxs]
+
+
+def classify_bike_route_tier(
+    category,
+    path_subtype="",
+    featured_route="",
+    label_name="",
+    is_atc=False,
+    daily_bikes=0.0,
+    width_ft=0.0,
+):
+    """Assign a 1-5 road-map-style importance tier for progressive zoom disclosure & styling."""
+    if category == "connectors":
+        return 5
+    if featured_route:
+        return 1
+    if category == "protected":
+        return 2
+
+    bikes = float(daily_bikes or 0.0)
+    width = float(width_ft or 0.0)
+    has_name = bool(str(label_name or "").strip())
+
+    if category in {"paths", "lanes"} and path_subtype != "soft":
+        if (
+            is_atc
+            or bikes >= BIKE_TIER_HIGH_DAILY_BIKES
+            or (category == "paths" and path_subtype == "paved" and has_name and width >= 10.0)
+        ):
+            return 2
+        if (
+            category == "lanes"
+            or path_subtype == "sidepath"
+            or has_name
+            or width >= 8.0
+            or bikes >= BIKE_TIER_MODERATE_DAILY_BIKES
+        ):
+            return 3
+        return 4
+
+    if path_subtype == "soft" or category == "designated":
+        if is_atc or bikes >= BIKE_TIER_MODERATE_DAILY_BIKES:
+            return 3
+        return 4
+
+    return 4
 
 
 def simplify_bike_route_geometry(geometry):
@@ -3059,6 +3234,7 @@ def build_bike_routes_geojson(
                 name = _clean_bike_route_name(props.get("STREETNAME"), props.get("NAME"), fallback="Unnamed Street")
                 label_name = _format_bike_route_label(name)
                 featured = match_featured_bike_route(name)
+                width_ft = _parse_bike_width_ft(props.get("WIDTH_FT"))
                 for line in bike_route_geometry_paths(geom):
                     if isinstance(line, list) and len(line) >= 2:
                         candidates.append({
@@ -3071,6 +3247,7 @@ def build_bike_routes_geojson(
                             "featured_route": featured["slug"] if featured else "",
                             "featured_tier": featured["tier"] if featured else "",
                             "featured_color": featured["color"] if featured else "",
+                            "width_ft": width_ft,
                             "line": line,
                         })
         except Exception as e:
@@ -3160,6 +3337,7 @@ def build_bike_routes_geojson(
                 name = _clean_bike_route_name(props.get("NAME"), props.get("STREETNAME"), fallback="Unnamed Path")
                 label_name = _format_bike_route_label(name)
                 featured = match_featured_bike_route(name) if category == "paths" else None
+                width_ft = _parse_bike_width_ft(props.get("WIDTH_FT"))
 
                 for line in bike_route_geometry_paths(geom):
                     if isinstance(line, list) and len(line) >= 2:
@@ -3175,6 +3353,7 @@ def build_bike_routes_geojson(
                             "featured_route": featured["slug"] if featured else "",
                             "featured_tier": featured["tier"] if featured else "",
                             "featured_color": featured["color"] if featured else "",
+                            "width_ft": width_ft,
                             "line": line,
                         })
         except Exception as e:
@@ -3206,11 +3385,56 @@ def build_bike_routes_geojson(
     if include_official_loops:
         deduped.extend(_load_official_loop_candidates(config))
 
+    cal_index = None
+    try:
+        from calibration_index import get_calibration_index
+        cal_index = get_calibration_index()
+        cal_index.ensure_loaded()
+    except Exception as exc:
+        print(f"Skipping calibration tier enrichment for {region_id}: {exc}")
+
     features = []
     for item in deduped:
         coords = simplify_bike_route_line(item["line"]) if simplify else item["line"]
         if len(coords) < 2:
             continue
+
+        is_atc = False
+        daily_bikes = 0.0
+        if cal_index is not None and item["category"] != "connectors":
+            probe_pts = _sample_bike_line_points(item["line"])
+            atc_name_candidate = ""
+            for lon, lat in probe_pts:
+                atc_match = cal_index.match_active_corridor(lat, lon, max_dist_m=28.0)
+                if atc_match and str(atc_match.get("status") or "").strip().upper() != "PROPOSED":
+                    is_atc = True
+                    if not atc_name_candidate:
+                        atc_name_candidate = _format_bike_route_label(atc_match.get("name"))
+                station = cal_index.nearest_bike_count(lat, lon, max_dist_m=120.0)
+                if station:
+                    bikes_val = float(
+                        station.get("median_daily_bikes")
+                        or station.get("mean_daily_bikes")
+                        or 0.0
+                    )
+                    if bikes_val > daily_bikes:
+                        daily_bikes = bikes_val
+            if is_atc and not item.get("label_name") and atc_name_candidate:
+                item["label_name"] = atc_name_candidate
+                if str(item.get("name") or "").lower().startswith("unnamed"):
+                    item["name"] = atc_name_candidate
+
+        width_ft = float(item.get("width_ft") or 0.0)
+        bike_tier = classify_bike_route_tier(
+            category=item["category"],
+            path_subtype=item.get("path_subtype", ""),
+            featured_route=item.get("featured_route", ""),
+            label_name=item.get("label_name", ""),
+            is_atc=is_atc,
+            daily_bikes=daily_bikes,
+            width_ft=width_ft,
+        )
+
         props_out = {
             "route_category": item["category"],
             "FACILITYTYPE": item["facility_type"],
@@ -3220,6 +3444,10 @@ def build_bike_routes_geojson(
             "featured_route": item.get("featured_route", ""),
             "featured_tier": item.get("featured_tier", ""),
             "featured_color": item.get("featured_color", ""),
+            "bike_tier": bike_tier,
+            "is_atc": is_atc,
+            "daily_bikes": int(round(daily_bikes)),
+            "width_ft": round(width_ft, 1),
         }
         features.append({
             "type": "Feature",
@@ -3378,9 +3606,13 @@ def compute_min_edge_multiplier(weights):
         1.0,
         float(weights.get("ebike_restricted", DEFAULT_WEIGHTS["ebike_restricted"])),
     )
+    min_signed = min(
+        1.0,
+        float(weights.get("signed_bike_route", DEFAULT_WEIGHTS["signed_bike_route"])),
+    )
     return max(
         MIN_EFFECTIVE_EDGE_MULTIPLIER,
-        min_base * min_facility * min_stress * min_offstreet * min_ebike,
+        min_base * min_facility * min_stress * min_offstreet * min_ebike * min_signed,
     )
 
 
@@ -3480,10 +3712,15 @@ def edge_cost_components(edge_data, weights):
         else:
             offstreet_modifier = 1.0
         ebike_modifier = weights.get("ebike_restricted", DEFAULT_WEIGHTS["ebike_restricted"]) if edge_data.get("ebike_allowed") == "No" else 1.0
-        multiplier = base_multiplier * facility_modifier * stress_modifier * offstreet_modifier * ebike_modifier
+        signed_network = edge_data.get("bike_route_network") or ""
+        signed_modifier = weights.get("signed_bike_route", DEFAULT_WEIGHTS["signed_bike_route"]) if signed_network else 1.0
+        multiplier = base_multiplier * facility_modifier * stress_modifier * offstreet_modifier * ebike_modifier * signed_modifier
         # Floor effective multiplier so stacked trail/stress bonuses cannot collapse
         # distance costs and trigger multi-mile boomerang detours around quiet streets.
         multiplier = max(MIN_EFFECTIVE_EDGE_MULTIPLIER, multiplier)
+        grade_pct = float(edge_data.get("grade_pct") or 0.0)
+        hill_penalty = float(weights.get("hill_penalty", DEFAULT_WEIGHTS["hill_penalty"]))
+        multiplier *= compute_grade_modifier(grade_pct, hill_penalty)
 
     length = edge_data.get("length", 0.0)
     if infra_type == "crossing_unsafe":
@@ -3605,6 +3842,7 @@ def get_route():
             segments = rust_res["segments"]
             total_length = rust_res["total_length_meters"]
             total_weight = rust_res["total_weight"]
+            elevation_summary, elevation_profile = build_route_elevation_data(segments)
             response_payload = {
                 "region": region_id,
                 "segments": segments,
@@ -3613,6 +3851,9 @@ def get_route():
                 "start_node_dist_meters": rust_res["start_node_dist_meters"],
                 "end_node_dist_meters": rust_res["end_node_dist_meters"],
             }
+            if elevation_summary is not None:
+                response_payload["elevation_summary"] = elevation_summary
+                response_payload["elevation_profile"] = elevation_profile
             record_route_analytics_event("route_created", {
                 "route_type": data.get("route_type") or "dynamic",
                 "start_lat": start_lat,
@@ -3700,7 +3941,7 @@ def get_route():
                 node_u_data = graph.nodes[u]
                 node_v_data = graph.nodes[v]
                 
-                segments.append({
+                seg_dict = {
                     "coords": [
                         [node_u_data["lat"], node_u_data["lon"]],
                         [node_v_data["lat"], node_v_data["lon"]]
@@ -3712,9 +3953,21 @@ def get_route():
                     "bikestress": edge_data.get("bikestress", "None"),
                     "offstreet_type": edge_data.get("offstreet_type", "None"),
                     "bicycles_allowed": edge_data.get("bicycles_allowed", "Yes"),
-                    "ebike_allowed": edge_data.get("ebike_allowed", "Yes")
-                })
+                    "ebike_allowed": edge_data.get("ebike_allowed", "Yes"),
+                    "grade_pct": round(float(edge_data.get("grade_pct") or 0.0), 1),
+                    "elevation_gain_m": round(float(edge_data.get("elevation_gain_m") or 0.0), 1),
+                }
+                if node_u_data.get("elevation_m") is not None:
+                    seg_dict["start_elevation_m"] = round(float(node_u_data["elevation_m"]), 1)
+                if node_v_data.get("elevation_m") is not None:
+                    seg_dict["end_elevation_m"] = round(float(node_v_data["elevation_m"]), 1)
+                if edge_data.get("bike_route_network"):
+                    seg_dict["bike_route_network"] = edge_data["bike_route_network"]
+                if edge_data.get("bike_route_name"):
+                    seg_dict["bike_route_name"] = edge_data["bike_route_name"]
+                segments.append(seg_dict)
                 
+        elevation_summary, elevation_profile = build_route_elevation_data(segments)
         response_payload = {
             "region": region_id,
             "segments": segments,
@@ -3723,6 +3976,9 @@ def get_route():
             "start_node_dist_meters": start_node_dist,
             "end_node_dist_meters": end_node_dist
         }
+        if elevation_summary is not None:
+            response_payload["elevation_summary"] = elevation_summary
+            response_payload["elevation_profile"] = elevation_profile
         record_route_analytics_event("route_created", {
             "route_type": data.get("route_type") or "dynamic",
             "start_lat": start_lat,
@@ -3760,7 +4016,8 @@ def _compute_route_for_graph(graph, route_points, custom_weights, region_id):
         )
         if not rust_res.get("ok"):
             raise RuntimeError(rust_res.get("error_kind") or "no_path")
-        return {
+        elev_summary, elev_profile = build_route_elevation_data(rust_res["segments"])
+        out = {
             "region": region_id,
             "segments": rust_res["segments"],
             "total_length_meters": rust_res["total_length_meters"],
@@ -3768,6 +4025,10 @@ def _compute_route_for_graph(graph, route_points, custom_weights, region_id):
             "start_node_dist_meters": rust_res["start_node_dist_meters"],
             "end_node_dist_meters": rust_res["end_node_dist_meters"],
         }
+        if elev_summary is not None:
+            out["elevation_summary"] = elev_summary
+            out["elevation_profile"] = elev_profile
+        return out
 
     edge_weight = make_edge_weight(custom_weights)
     min_edge_multiplier = compute_min_edge_multiplier(custom_weights)
@@ -3805,7 +4066,7 @@ def _compute_route_for_graph(graph, route_points, custom_weights, region_id):
             total_weight += calculated_edge_weight
             node_u_data = graph.nodes[u]
             node_v_data = graph.nodes[v]
-            segments.append({
+            seg_dict = {
                 "coords": [
                     [node_u_data["lat"], node_u_data["lon"]],
                     [node_v_data["lat"], node_v_data["lon"]],
@@ -3818,8 +4079,20 @@ def _compute_route_for_graph(graph, route_points, custom_weights, region_id):
                 "offstreet_type": edge_data.get("offstreet_type", "None"),
                 "bicycles_allowed": edge_data.get("bicycles_allowed", "Yes"),
                 "ebike_allowed": edge_data.get("ebike_allowed", "Yes"),
-            })
-    return {
+                "grade_pct": round(float(edge_data.get("grade_pct") or 0.0), 1),
+                "elevation_gain_m": round(float(edge_data.get("elevation_gain_m") or 0.0), 1),
+            }
+            if node_u_data.get("elevation_m") is not None:
+                seg_dict["start_elevation_m"] = round(float(node_u_data["elevation_m"]), 1)
+            if node_v_data.get("elevation_m") is not None:
+                seg_dict["end_elevation_m"] = round(float(node_v_data["elevation_m"]), 1)
+            if edge_data.get("bike_route_network"):
+                seg_dict["bike_route_network"] = edge_data["bike_route_network"]
+            if edge_data.get("bike_route_name"):
+                seg_dict["bike_route_name"] = edge_data["bike_route_name"]
+            segments.append(seg_dict)
+    elev_summary, elev_profile = build_route_elevation_data(segments)
+    out = {
         "region": region_id,
         "segments": segments,
         "total_length_meters": total_length,
@@ -3827,6 +4100,10 @@ def _compute_route_for_graph(graph, route_points, custom_weights, region_id):
         "start_node_dist_meters": start_node_dist,
         "end_node_dist_meters": end_node_dist,
     }
+    if elev_summary is not None:
+        out["elevation_summary"] = elev_summary
+        out["elevation_profile"] = elev_profile
+    return out
 
 
 @app.route("/api/golden-routes", methods=["GET", "POST", "OPTIONS"])
@@ -3876,6 +4153,7 @@ def get_golden_routes():
             if status == "PASS":
                 passed_count += 1
             merged_segs, crossings = compress_segments_for_map(payload.get("segments", []))
+            corridor_cov = get_calibration_index().summarize_route_corridor_coverage(payload.get("segments", []))
             routes_out.append({
                 "name": sc["name"],
                 "group": golden_scenario_group(sc["name"]),
@@ -3890,6 +4168,8 @@ def get_golden_routes():
                 "quiet_pct": round(s["quiet_pct"], 1),
                 "busy_road_m": round(s["busy_road_m"], 1),
                 "unsafe_crossings": s["unsafe_crossings"],
+                "elevation_summary": payload.get("elevation_summary"),
+                "corridor_coverage": corridor_cov,
                 "segments": merged_segs,
                 "crossings": crossings,
                 "region": payload.get("region", UNIFIED_GRAPH_ID),
@@ -3982,6 +4262,19 @@ def inspect_edge():
     if graph is None:
         return jsonify({"error": f"Routing graph not initialized for region: {region_id}"}), 503
 
+    def _enrich_inspected_edge(edge_payload):
+        coords = edge_payload.get("coords") or []
+        if len(coords) >= 2:
+            mid_lat = (float(coords[0][0]) + float(coords[-1][0])) * 0.5
+            mid_lon = (float(coords[0][1]) + float(coords[-1][1])) * 0.5
+        else:
+            mid_lat, mid_lon = click_coord
+        cal = get_calibration_index()
+        edge_payload["drcog_bike_count"] = cal.nearest_bike_count(mid_lat, mid_lon)
+        edge_payload["drcog_active_corridor"] = cal.match_active_corridor(mid_lat, mid_lon)
+        edge_payload["cotrex_trail"] = cal.match_cotrex_trail(mid_lat, mid_lon)
+        return edge_payload
+
     if _is_rust_graph(graph):
         edge_info = graph.inspect_edge(
             click_coord[0],
@@ -3990,7 +4283,7 @@ def inspect_edge():
         )
         if edge_info is None:
             return jsonify({"error": "No road network found near click."}), 404
-        return jsonify(edge_info)
+        return jsonify(_enrich_inspected_edge(edge_info))
 
     # Find nearest node
     nearest_node, _ = find_nearest_node(graph, click_coord)
@@ -4020,11 +4313,22 @@ def inspect_edge():
     edge_data = graph.get_edge_data(u, v)
     node_u_data = graph.nodes[u]
     node_v_data = graph.nodes[v]
+    start_elev = node_u_data.get("elevation_m")
+    end_elev = node_v_data.get("elevation_m")
+    if start_elev is not None and end_elev is not None:
+        mid_elev = round((float(start_elev) + float(end_elev)) * 0.5, 1)
+    elif start_elev is not None:
+        mid_elev = round(float(start_elev), 1)
+    elif end_elev is not None:
+        mid_elev = round(float(end_elev), 1)
+    else:
+        mid_elev = None
+    inspected_multiplier, _ = edge_cost_components(edge_data, DEFAULT_WEIGHTS)
     
     response_data = {
         "name": edge_data.get("name", "Unnamed Path"),
         "type": edge_data.get("type", "residential"),
-        "multiplier": edge_data.get("multiplier", 1.0),
+        "multiplier": inspected_multiplier,
         "bikestress": edge_data.get("bikestress", "None"),
         "facility_type": edge_data.get("facility_type", "None"),
         "offstreet_type": edge_data.get("offstreet_type", "None"),
@@ -4037,10 +4341,17 @@ def inspect_edge():
             [node_u_data["lat"], node_u_data["lon"]],
             [node_v_data["lat"], node_v_data["lon"]]
         ],
-        "distance_to_click_meters": min_dist
+        "distance_to_click_meters": min_dist,
+        "grade_pct": round(float(edge_data.get("grade_pct") or 0.0), 1),
+        "elevation_gain_m": round(float(edge_data.get("elevation_gain_m") or 0.0), 1),
+        "elevation_meters": mid_elev,
+        "start_elevation_m": round(float(start_elev), 1) if start_elev is not None else None,
+        "end_elevation_m": round(float(end_elev), 1) if end_elev is not None else None,
+        "bike_route_network": edge_data.get("bike_route_network") or None,
+        "bike_route_name": edge_data.get("bike_route_name") or None,
     }
     
-    return jsonify(response_data)
+    return jsonify(_enrich_inspected_edge(response_data))
 
 @app.route("/api/weights", methods=["GET"])
 def get_current_weights():
@@ -4174,6 +4485,24 @@ WEIGHTS_METADATA = [
         "ios_icon": "bolt.fill",
         "min": 1.0, "max": 10.0, "step": 0.5,
         "default": 1.0
+    },
+    {
+        "key": "hill_penalty",
+        "name": "Hill Avoidance",
+        "description": "Uphill penalty strength for steep grades (>3% and >6%); 0 ignores hills",
+        "web_icon": "fa-mountain",
+        "ios_icon": "mountain.2.fill",
+        "min": 0.0, "max": 3.0, "step": 0.25,
+        "default": 1.0
+    },
+    {
+        "key": "signed_bike_route",
+        "name": "Signed Bike Routes",
+        "description": "Modest preference bonus for OSM signed bicycle routes (LCN / RCN / NCN)",
+        "web_icon": "fa-signs-post",
+        "ios_icon": "signpost.right.fill",
+        "min": 0.7, "max": 1.2, "step": 0.05,
+        "default": 0.9
     }
 ]
 
@@ -4324,8 +4653,13 @@ def get_config():
             configs_dict = {item.get("key"): item.get("value") for item in items if "key" in item and "value" in item}
             
             weights = configs_dict.get("weights")
-            if weights:
-                config_payload["weights"] = weights
+            if isinstance(weights, list) and weights:
+                existing_keys = {item.get("key") for item in weights if isinstance(item, dict)}
+                merged_weights = list(weights)
+                for meta in WEIGHTS_METADATA:
+                    if meta["key"] not in existing_keys:
+                        merged_weights.append(meta)
+                config_payload["weights"] = merged_weights
     except Exception as e:
         print(f"[-] Failed to fetch config from PocketBase: {e}. Falling back to default config.")
         

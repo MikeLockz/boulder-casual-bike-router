@@ -125,6 +125,37 @@ impl OffstreetCode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum BikeRouteCode {
+    None = 0,
+    Lcn = 1,
+    Rcn = 2,
+    Ncn = 3,
+}
+
+impl BikeRouteCode {
+    #[inline]
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "lcn" => BikeRouteCode::Lcn,
+            "rcn" => BikeRouteCode::Rcn,
+            "ncn" => BikeRouteCode::Ncn,
+            _ => BikeRouteCode::None,
+        }
+    }
+
+    #[inline]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BikeRouteCode::None => "",
+            BikeRouteCode::Lcn => "lcn",
+            BikeRouteCode::Rcn => "rcn",
+            BikeRouteCode::Ncn => "ncn",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct RouteWeights {
     pub separated_path: f64,
@@ -147,6 +178,8 @@ pub struct RouteWeights {
     pub facility_onstreet_lane: f64,
     pub facility_bikeable_shoulder: f64,
     pub facility_contraflow: f64,
+    pub hill_penalty: f64,
+    pub signed_bike_route: f64,
 }
 
 impl Default for RouteWeights {
@@ -172,6 +205,8 @@ impl Default for RouteWeights {
             facility_onstreet_lane: 0.55,
             facility_bikeable_shoulder: 0.65,
             facility_contraflow: 0.45,
+            hill_penalty: 1.0,
+            signed_bike_route: 0.90,
         }
     }
 }
@@ -199,6 +234,8 @@ impl RouteWeights {
         if let Some(&v) = map.get("facility_onstreet_lane") { w.facility_onstreet_lane = v; }
         if let Some(&v) = map.get("facility_bikeable_shoulder") { w.facility_bikeable_shoulder = v; }
         if let Some(&v) = map.get("facility_contraflow") { w.facility_contraflow = v; }
+        if let Some(&v) = map.get("hill_penalty") { w.hill_penalty = v; }
+        if let Some(&v) = map.get("signed_bike_route") { w.signed_bike_route = v; }
         w
     }
 
@@ -253,10 +290,25 @@ impl RouteWeights {
             .min(self.offstreet_multiuse)
             .min(self.offstreet_soft_surface);
         let min_ebike = 1.0_f64.min(self.ebike_restricted);
+        let min_signed = 1.0_f64.min(self.signed_bike_route);
 
-        let prod = min_base * min_facility * min_stress * min_offstreet * min_ebike;
+        let prod = min_base * min_facility * min_stress * min_offstreet * min_ebike * min_signed;
         MIN_EFFECTIVE_EDGE_MULTIPLIER.max(prod)
     }
+}
+
+/// Directional uphill penalty multiplier (>= 1.0), matching `backend/elevation_grid.py`.
+#[inline]
+pub fn compute_grade_modifier(grade_pct: f64, hill_penalty: f64) -> f64 {
+    if hill_penalty <= 0.0 || grade_pct <= 3.0 || !grade_pct.is_finite() {
+        return 1.0;
+    }
+    let extra = if grade_pct <= 6.0 {
+        ((grade_pct - 3.0) / 3.0) * 0.35
+    } else {
+        (0.35 + ((grade_pct - 6.0) / 3.0) * 0.65).min(3.0)
+    };
+    1.0 + hill_penalty * extra
 }
 
 /// Bitflags packed into Edge::flags.
@@ -266,6 +318,7 @@ pub const FLAG_EBIKE_PROHIBITED: u8 = 1 << 2;
 pub const FLAG_DIVIDED_ARTERIAL_CROSSING: u8 = 1 << 3;
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub fn compute_edge_cost(
     infra: InfraType,
     facility: FacilityCode,
@@ -274,6 +327,8 @@ pub fn compute_edge_cost(
     flags: u8,
     way_id: i64,
     length: f64,
+    grade_pct: f64,
+    bike_route_code: BikeRouteCode,
     w: &RouteWeights,
 ) -> (f64, f64) {
     let is_crossing = matches!(infra, InfraType::CrossingSafe | InfraType::CrossingUnsafe);
@@ -361,12 +416,21 @@ pub fn compute_edge_cost(
             1.0
         };
 
+        let signed_modifier = if bike_route_code != BikeRouteCode::None {
+            w.signed_bike_route
+        } else {
+            1.0
+        };
+
         let raw = base_multiplier
             * facility_modifier
             * stress_modifier
             * offstreet_modifier
-            * ebike_modifier;
-        raw.max(MIN_EFFECTIVE_EDGE_MULTIPLIER)
+            * ebike_modifier
+            * signed_modifier;
+        let base_eff = raw.max(MIN_EFFECTIVE_EDGE_MULTIPLIER);
+        let grade_modifier = compute_grade_modifier(grade_pct, w.hill_penalty);
+        base_eff * grade_modifier
     };
 
     let cost = match infra {

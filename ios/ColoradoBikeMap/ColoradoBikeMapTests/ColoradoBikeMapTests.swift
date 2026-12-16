@@ -236,4 +236,65 @@ struct ColoradoBikeMapTests {
         #expect(OfflineMapManager.maxZoom == 14)
     }
 
+    @Test func routeResponseDecodesLegacyAndElevationPayloadsSafely() throws {
+        let legacyJSON = """
+        {
+          "region": "front_range",
+          "total_length_meters": 1609.34,
+          "total_weight": 800.0,
+          "segments": [
+            {
+              "coords": [[40.015, -105.279], [40.016, -105.270]],
+              "type": "separated_path",
+              "name": "Boulder Creek Path",
+              "length": 1609.34,
+              "multiplier": 0.5
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let legacy = try JSONDecoder().decode(RouteResponse.self, from: legacyJSON)
+        #expect(legacy.elevationSummary == nil)
+        #expect(legacy.elevationProfile == nil)
+        #expect(legacy.segments.first?.gradePct == nil)
+
+        let phase1JSON = """
+        {
+          "region": "front_range",
+          "total_length_meters": 3218.68,
+          "total_weight": 2100.5,
+          "elevation_summary": {
+            "total_ascent_meters": 238.8,
+            "total_descent_meters": 30.0,
+            "min_elevation_meters": 1643.8,
+            "max_elevation_meters": 1862.5,
+            "max_grade_pct": 11.6
+          },
+          "elevation_profile": [
+            { "distance_meters": 0.0, "elevation_meters": 1643.8, "grade_pct": 2.1 },
+            { "distance_meters": 3218.7, "elevation_meters": 1862.5, "grade_pct": 8.4 }
+          ],
+          "segments": [
+            {
+              "coords": [[39.985, -105.249], [39.978, -105.275]],
+              "type": "residential",
+              "name": "Table Mesa Dr",
+              "length": 3218.68,
+              "multiplier": 1.2,
+              "grade_pct": 6.8,
+              "bike_route_network": "rcn",
+              "bike_route_name": "NCAR Climb"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let phase1 = try JSONDecoder().decode(RouteResponse.self, from: phase1JSON)
+        #expect(phase1.elevationSummary?.totalAscentFeet == 783)
+        #expect(phase1.elevationSummary?.maxGradePct == 11.6)
+        #expect(phase1.elevationProfile?.count == 2)
+        #expect(phase1.segments.first?.bikeRouteNetwork == "rcn")
+        #expect(phase1.segments.first?.bikeRouteName == "NCAR Climb")
+        #expect(phase1.segments.first?.gradePct == 6.8)
+    }
+
 }

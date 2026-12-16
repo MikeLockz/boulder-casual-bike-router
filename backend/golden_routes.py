@@ -306,6 +306,28 @@ GOLDEN_ROUTE_SCENARIOS = [
         "max_unsafe_crossings": 0,
         "min_quiet_pct": 85.0,
     },
+    {
+        "name": "Boulder Creek Path Flat Corridor (Broadway -> 55th St)",
+        "start": (40.0149, -105.2795),
+        "end": (40.0170, -105.2350),
+        "min_miles": 2.2,
+        "max_miles": 4.0,
+        "max_busy_road_m": 100.0,
+        "max_unsafe_crossings": 0,
+        "min_quiet_pct": 90.0,
+        "max_ascent_meters": 35.0,
+    },
+    {
+        "name": "Boulder Table Mesa -> NCAR Climb (Elevation Profile Check)",
+        "start": (39.9850, -105.2490),
+        "end": (39.9781, -105.2747),
+        "min_miles": 2.0,
+        "max_miles": 4.5,
+        "max_busy_road_m": 400.0,
+        "max_unsafe_crossings": 0,
+        "min_quiet_pct": 50.0,
+        "min_ascent_meters": 150.0,
+    },
 ]
 
 
@@ -348,11 +370,14 @@ def summarize_route(data):
     )
     coords = [pt for seg in segments for pt in (seg.get("coords") or [])]
     lats = [pt[0] for pt in coords]
+    elev_summary = data.get("elevation_summary") if isinstance(data.get("elevation_summary"), dict) else None
+    signed_m = sum(float(seg.get("length") or 0.0) for seg in segments if seg.get("bike_route_network"))
     return {
         "total_m": total_m,
         "miles": total_m / 1609.344,
         "sep_pct": (sep_m / total_m * 100.0) if total_m else 0.0,
         "quiet_pct": (quiet_m / total_m * 100.0) if total_m else 0.0,
+        "signed_pct": (signed_m / total_m * 100.0) if total_m else 0.0,
         "busy_road_m": busy_road_m,
         "high_stress_m": high_stress_m,
         "unsafe_crossings": unsafe_crossings,
@@ -361,6 +386,7 @@ def summarize_route(data):
         "min_lat": min(lats) if lats else None,
         "max_lat": max(lats) if lats else None,
         "coords": coords,
+        "elevation_summary": elev_summary,
     }
 
 
@@ -382,6 +408,17 @@ def evaluate_scenario(sc, data):
         errs.append(f"sep_pct={s['sep_pct']:.1f}% < {sc['min_sep_pct']}%")
     if "min_quiet_pct" in sc and s["quiet_pct"] < sc["min_quiet_pct"]:
         errs.append(f"quiet_pct={s['quiet_pct']:.1f}% < {sc['min_quiet_pct']}%")
+    elev_summary = s.get("elevation_summary")
+    if elev_summary is not None:
+        ascent_m = float(elev_summary.get("total_ascent_meters") or 0.0)
+        if "max_ascent_meters" in sc and ascent_m > sc["max_ascent_meters"]:
+            errs.append(f"ascent={ascent_m:.1f}m > {sc['max_ascent_meters']:.1f}m")
+        if "min_ascent_meters" in sc and ascent_m < sc["min_ascent_meters"]:
+            errs.append(f"ascent={ascent_m:.1f}m < {sc['min_ascent_meters']:.1f}m")
+    if "min_active_corridor_pct" in sc and isinstance(data.get("corridor_coverage"), dict):
+        atc_pct = float(data["corridor_coverage"].get("active_corridor_pct") or 0.0)
+        if atc_pct < sc["min_active_corridor_pct"]:
+            errs.append(f"atc_pct={atc_pct:.1f}% < {sc['min_active_corridor_pct']}%")
     if "min_lat" in sc and s["min_lat"] is not None and s["min_lat"] < sc["min_lat"]:
         errs.append(f"detoured south: min_lat={s['min_lat']:.5f} < {sc['min_lat']:.5f}")
     if sc.get("require_initial_north"):
