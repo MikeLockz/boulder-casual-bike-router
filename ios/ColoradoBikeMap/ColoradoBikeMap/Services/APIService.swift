@@ -88,11 +88,54 @@ class APIService {
         return baseURLLabel
     }
 
-    /// Canonical MapLibre style URL for the requested map theme.
-    func mapStyleURL(for theme: MapTheme) -> URL {
+    /// Normalize an HTTP ETag or tile-version header into a URL-safe cache-busting revision token.
+    static func normalizeStyleRevision(_ raw: String?) -> String? {
+        guard var value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            return nil
+        }
+        if value.hasPrefix("W/") || value.hasPrefix("w/") {
+            value = String(value.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        value = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let sanitized = String(value.unicodeScalars.filter { allowed.contains($0) })
+        return sanitized.isEmpty ? nil : sanitized
+    }
+
+    /// Canonical MapLibre style URL for the requested map theme, optionally pinned to a live revision token.
+    func mapStyleURL(for theme: MapTheme, revision: String? = nil) -> URL {
         let trimmed = baseURLLabel.hasSuffix("/") ? String(baseURLLabel.dropLast()) : baseURLLabel
-        return URL(string: "\(trimmed)/map-styles/\(theme.rawValue).json")
+        let baseString = "\(trimmed)/map-styles/\(theme.rawValue).json"
+        if let token = Self.normalizeStyleRevision(revision),
+           var components = URLComponents(string: baseString) {
+            components.queryItems = [URLQueryItem(name: "v", value: token)]
+            if let versionedURL = components.url {
+                return versionedURL
+            }
+        }
+        return URL(string: baseString)
             ?? URL(string: "https://bike.lockdev.com/map-styles/\(theme.rawValue).json")!
+    }
+
+    /// Lightweight HEAD probe for the live map style ETag / tile version so iOS automatically
+    /// picks up newly deployed styles and PMTiles without manual cache clearing.
+    func fetchMapStyleRevision(for theme: MapTheme) async -> String? {
+        let url = mapStyleURL(for: theme)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 6.0)
+        request.httpMethod = "HEAD"
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            if let etag = Self.normalizeStyleRevision(http.value(forHTTPHeaderField: "ETag")) {
+                return etag
+            }
+            return Self.normalizeStyleRevision(http.value(forHTTPHeaderField: "X-Bike-Tile-Version"))
+        } catch {
+            return nil
+        }
     }
 
     /// Fetch computed route based on start/end coordinates, waypoints and routing weights

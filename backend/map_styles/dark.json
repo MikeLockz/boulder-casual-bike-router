@@ -2901,48 +2901,80 @@
       }
     },
     {
-      "id": "bike-routes-featured-labels",
+      "id": "highway_name_other",
       "type": "symbol",
-      "source": "bike-routes",
-      "source-layer": "bike_routes",
-      "minzoom": 10,
+      "source": "openmaptiles",
+      "source-layer": "transportation_name",
       "filter": [
         "all",
         [
           "!=",
           [
-            "coalesce",
-            [
-              "get",
-              "featured_route"
-            ],
-            ""
+            "get",
+            "class"
           ],
-          ""
+          "motorway"
+        ],
+        [
+          "match",
+          [
+            "geometry-type"
+          ],
+          [
+            "LineString",
+            "MultiLineString"
+          ],
+          true,
+          false
         ],
         [
           "!=",
           [
-            "coalesce",
-            [
-              "get",
-              "label_name"
-            ],
-            ""
+            "get",
+            "class"
           ],
-          ""
+          "path"
         ]
       ],
       "layout": {
         "symbol-placement": "line",
-        "symbol-spacing": 300,
+        "symbol-spacing": 350,
         "text-field": [
-          "get",
-          "label_name"
+          "case",
+          [
+            "has",
+            "name:nonlatin"
+          ],
+          [
+            "concat",
+            [
+              "get",
+              "name:latin"
+            ],
+            " ",
+            [
+              "get",
+              "name:nonlatin"
+            ]
+          ],
+          [
+            "coalesce",
+            [
+              "get",
+              "name_en"
+            ],
+            [
+              "get",
+              "name"
+            ]
+          ]
         ],
         "text-font": [
-          "Noto Sans Bold"
+          "Noto Sans Regular"
         ],
+        "text-max-angle": 40,
+        "text-pitch-alignment": "viewport",
+        "text-rotation-alignment": "map",
         "text-size": [
           "interpolate",
           [
@@ -2951,34 +2983,78 @@
           [
             "zoom"
           ],
-          10,
-          10.0,
-          13,
-          11.8,
-          16,
-          13.5
-        ],
-        "text-max-angle": 30,
-        "text-padding": 4,
-        "visibility": "visible"
+          12,
+          10.5,
+          14,
+          11.5,
+          17,
+          13.0
+        ]
       },
       "paint": {
-        "text-color": [
+        "text-color": "#d1d5db",
+        "text-halo-blur": 0.35,
+        "text-halo-color": "rgba(11, 15, 23, 0.96)",
+        "text-halo-width": 1.9,
+        "text-translate": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "highway_name_motorway",
+      "type": "symbol",
+      "source": "openmaptiles",
+      "source-layer": "transportation_name",
+      "filter": [
+        "all",
+        [
           "match",
           [
-            "coalesce",
-            [
-              "get",
-              "featured_tier"
-            ],
-            "signature"
+            "geometry-type"
           ],
-          "loop",
-          "#fbbf24",
-          "#67e8f9"
+          [
+            "LineString",
+            "MultiLineString"
+          ],
+          true,
+          false
         ],
-        "text-halo-color": "rgba(11, 15, 23, 0.92)",
-        "text-halo-width": 1.9
+        [
+          "==",
+          [
+            "get",
+            "class"
+          ],
+          "motorway"
+        ]
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 350,
+        "text-field": [
+          "to-string",
+          [
+            "get",
+            "ref"
+          ]
+        ],
+        "text-font": [
+          "Noto Sans Regular"
+        ],
+        "text-pitch-alignment": "viewport",
+        "text-rotation-alignment": "viewport",
+        "text-size": 10
+      },
+      "paint": {
+        "text-color": "#d1d5db",
+        "text-translate": [
+          0,
+          2
+        ],
+        "text-halo-color": "rgba(11, 15, 23, 0.96)",
+        "text-halo-width": 1.8
       }
     },
     {
@@ -3056,70 +3132,18 @@
             "zoom"
           ],
           12,
-          [
-            "match",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2,
-            10.5,
-            9.5
-          ],
+          10.5,
           14,
-          [
-            "match",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2,
-            11.5,
-            10.0
-          ],
+          11.5,
           17,
-          [
-            "match",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2,
-            13.0,
-            11.8
-          ]
+          13.0
         ],
-        "text-max-angle": 30,
+        "text-max-angle": 45,
         "text-padding": 4,
         "visibility": "visible"
       },
       "paint": {
-        "text-color": [
-          "match",
-          [
-            "coalesce",
-            [
-              "get",
-              "bike_tier"
-            ],
-            4
-          ],
-          2,
-          "#7dd3fc",
-          "#e2e8f0"
-        ],
+        "text-color": "#d1d5db",
         "text-opacity": [
           "interpolate",
           [
@@ -3195,142 +3219,78 @@
             0.0
           ]
         ],
-        "text-halo-color": "rgba(11, 15, 23, 0.92)",
-        "text-halo-width": 1.6
+        "text-halo-color": "rgba(11, 15, 23, 0.96)",
+        "text-halo-width": 1.9,
+        "text-halo-blur": 0.35
       }
     },
     {
-      "id": "highway_name_other",
+      "id": "bike-routes-featured-labels",
       "type": "symbol",
-      "source": "openmaptiles",
-      "source-layer": "transportation_name",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "minzoom": 10,
       "filter": [
         "all",
         [
           "!=",
           [
-            "get",
-            "class"
+            "coalesce",
+            [
+              "get",
+              "featured_route"
+            ],
+            ""
           ],
-          "motorway"
+          ""
         ],
         [
-          "match",
-          [
-            "geometry-type"
-          ],
-          [
-            "LineString",
-            "MultiLineString"
-          ],
-          true,
-          false
-        ]
-      ],
-      "layout": {
-        "symbol-placement": "line",
-        "symbol-spacing": 350,
-        "text-field": [
-          "case",
-          [
-            "has",
-            "name:nonlatin"
-          ],
-          [
-            "concat",
-            [
-              "get",
-              "name:latin"
-            ],
-            " ",
-            [
-              "get",
-              "name:nonlatin"
-            ]
-          ],
+          "!=",
           [
             "coalesce",
             [
               "get",
-              "name_en"
+              "label_name"
             ],
-            [
-              "get",
-              "name"
-            ]
-          ]
-        ],
-        "text-font": [
-          "Noto Sans Regular"
-        ],
-        "text-max-angle": 30,
-        "text-pitch-alignment": "viewport",
-        "text-rotation-alignment": "map",
-        "text-size": 10,
-        "text-transform": "uppercase"
-      },
-      "paint": {
-        "text-color": "rgba(80, 78, 78, 1)",
-        "text-halo-blur": 0,
-        "text-halo-color": "rgba(0, 0, 0, 1)",
-        "text-halo-width": 1,
-        "text-translate": [
-          0,
-          0
-        ]
-      }
-    },
-    {
-      "id": "highway_name_motorway",
-      "type": "symbol",
-      "source": "openmaptiles",
-      "source-layer": "transportation_name",
-      "filter": [
-        "all",
-        [
-          "match",
-          [
-            "geometry-type"
+            ""
           ],
-          [
-            "LineString",
-            "MultiLineString"
-          ],
-          true,
-          false
-        ],
-        [
-          "==",
-          [
-            "get",
-            "class"
-          ],
-          "motorway"
+          ""
         ]
       ],
       "layout": {
         "symbol-placement": "line",
-        "symbol-spacing": 350,
+        "symbol-spacing": 300,
         "text-field": [
-          "to-string",
-          [
-            "get",
-            "ref"
-          ]
+          "get",
+          "label_name"
         ],
         "text-font": [
-          "Noto Sans Regular"
+          "Noto Sans Bold"
         ],
-        "text-pitch-alignment": "viewport",
-        "text-rotation-alignment": "viewport",
-        "text-size": 10
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          10,
+          10.5,
+          14,
+          12.0,
+          17,
+          13.5
+        ],
+        "text-max-angle": 45,
+        "text-padding": 4,
+        "visibility": "visible"
       },
       "paint": {
-        "text-color": "hsl(0,0%,37%)",
-        "text-translate": [
-          0,
-          2
-        ]
+        "text-color": "#e5e7eb",
+        "text-halo-color": "rgba(11, 15, 23, 0.96)",
+        "text-halo-width": 1.9,
+        "text-halo-blur": 0.35
       }
     },
     {

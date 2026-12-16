@@ -21,6 +21,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -35,6 +36,14 @@ DEFAULT_PMTILES = REPO_ROOT / "backend" / "bike-routes.pmtiles"
 DATA_BUNDLE_PATH = REPO_ROOT / "backend" / "data_bundle.json"
 
 
+def has_api_auth() -> bool:
+    if (os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip():
+        return True
+    email = (os.environ.get("CLOUDFLARE_EMAIL") or "").strip()
+    key = (os.environ.get("CLOUDFLARE_API_KEY") or "").strip()
+    return bool(email and key)
+
+
 def auth_headers() -> dict[str, str]:
     token = (os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
     if token:
@@ -43,7 +52,13 @@ def auth_headers() -> dict[str, str]:
     key = (os.environ.get("CLOUDFLARE_API_KEY") or "").strip()
     if email and key:
         return {"X-Auth-Email": email, "X-Auth-Key": key}
-    sys.exit("Error: set CLOUDFLARE_API_TOKEN or CLOUDFLARE_EMAIL + CLOUDFLARE_API_KEY")
+    sys.exit("Error: set CLOUDFLARE_API_TOKEN or CLOUDFLARE_EMAIL + CLOUDFLARE_API_KEY (or log in with `npx wrangler@4 login`)")
+
+
+def wrangler_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env.setdefault("CLOUDFLARE_ACCOUNT_ID", ACCOUNT_ID)
+    return env
 
 
 def cf_request(
@@ -78,34 +93,87 @@ def sha256_file(path: Path) -> str:
 
 
 def ensure_r2_bucket() -> None:
-    status, _ = cf_request(
-        "GET",
-        f"/accounts/{ACCOUNT_ID}/r2/buckets/{BUCKET_NAME}",
-        allow_statuses=(404,),
-    )
-    if status == 200:
-        print(f"[r2] bucket exists: {BUCKET_NAME}")
+    if has_api_auth():
+        status, _ = cf_request(
+            "GET",
+            f"/accounts/{ACCOUNT_ID}/r2/buckets/{BUCKET_NAME}",
+            allow_statuses=(404,),
+        )
+        if status == 200:
+            print(f"[r2] bucket exists: {BUCKET_NAME}")
+            return
+        payload = json.dumps({"name": BUCKET_NAME, "locationHint": BUCKET_LOCATION}).encode("utf-8")
+        cf_request("POST", f"/accounts/{ACCOUNT_ID}/r2/buckets", body=payload)
+        print(f"[r2] created bucket: {BUCKET_NAME} ({BUCKET_LOCATION})")
         return
-    payload = json.dumps({"name": BUCKET_NAME, "locationHint": BUCKET_LOCATION}).encode("utf-8")
-    cf_request("POST", f"/accounts/{ACCOUNT_ID}/r2/buckets", body=payload)
-    print(f"[r2] created bucket: {BUCKET_NAME} ({BUCKET_LOCATION})")
 
-
-def upload_r2_object(key: str, data: bytes, content_type: str) -> None:
-    cf_request(
-        "PUT",
-        f"/accounts/{ACCOUNT_ID}/r2/buckets/{BUCKET_NAME}/objects/{key}",
-        body=data,
-        content_type=content_type,
+    res = subprocess.run(
+        ["npx", "--yes", "wrangler@4", "r2", "bucket", "list"],
+        cwd=BASE_DIR,
+        env=wrangler_env(),
+        capture_output=True,
+        text=True,
+        check=True,
     )
-    print(f"[r2] uploaded {key} ({len(data)} bytes)")
+    if BUCKET_NAME in res.stdout:
+        print(f"[r2] bucket exists (wrangler oauth): {BUCKET_NAME}")
+        return
+    subprocess.run(
+        ["npx", "--yes", "wrangler@4", "r2", "bucket", "create", BUCKET_NAME, "--location", BUCKET_LOCATION],
+        cwd=BASE_DIR,
+        env=wrangler_env(),
+        check=True,
+    )
+    print(f"[r2] created bucket (wrangler oauth): {BUCKET_NAME} ({BUCKET_LOCATION})")
+
+
+def upload_r2_object(key: str, data: bytes, content_type: str, *, source_path: Path | None = None) -> None:
+    if has_api_auth():
+        cf_request(
+            "PUT",
+            f"/accounts/{ACCOUNT_ID}/r2/buckets/{BUCKET_NAME}/objects/{key}",
+            body=data,
+            content_type=content_type,
+        )
+        print(f"[r2] uploaded {key} ({len(data)} bytes)")
+        return
+
+    tmp_path: Path | None = None
+    try:
+        upload_file = source_path
+        if upload_file is None:
+            with tempfile.NamedTemporaryFile(delete=False) as tf:
+                tf.write(data)
+                tmp_path = Path(tf.name)
+            upload_file = tmp_path
+        subprocess.run(
+            [
+                "npx",
+                "--yes",
+                "wrangler@4",
+                "r2",
+                "object",
+                "put",
+                f"{BUCKET_NAME}/{key}",
+                "--remote",
+                "--file",
+                str(upload_file),
+                "--content-type",
+                content_type,
+            ],
+            cwd=BASE_DIR,
+            env=wrangler_env(),
+            check=True,
+        )
+        print(f"[r2] uploaded {key} ({len(data)} bytes) via wrangler oauth")
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink()
 
 
 def run_wrangler_deploy() -> None:
-    env = os.environ.copy()
-    env.setdefault("CLOUDFLARE_ACCOUNT_ID", ACCOUNT_ID)
     cmd = ["npx", "--yes", "wrangler@4", "deploy"]
-    subprocess.run(cmd, cwd=BASE_DIR, env=env, check=True)
+    subprocess.run(cmd, cwd=BASE_DIR, env=wrangler_env(), check=True)
     print("[worker] deployed colorado-bike-map-edge + static assets")
 
 
@@ -142,7 +210,7 @@ def main() -> int:
     ensure_r2_bucket()
     pmtiles_bytes = args.pmtiles.read_bytes()
     object_key = f"bike-routes/{expected_version}.pmtiles"
-    upload_r2_object(object_key, pmtiles_bytes, "application/vnd.pmtiles")
+    upload_r2_object(object_key, pmtiles_bytes, "application/vnd.pmtiles", source_path=args.pmtiles)
 
     active_pointer = {
         "version": expected_version,

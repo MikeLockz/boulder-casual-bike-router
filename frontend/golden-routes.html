@@ -268,6 +268,73 @@
   .card[data-kind="layer"] .map-wrap {
     height: 340px;
   }
+  .card.card-compare {
+    grid-column: 1 / -1;
+  }
+  .compare-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+  .compare-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-right: 1px solid var(--border);
+  }
+  .compare-pane:last-child {
+    border-right: none;
+  }
+  .compare-pane-head {
+    padding: 8px 12px;
+    background: var(--card-elevated);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .compare-pane-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .compare-pane-summary {
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.35;
+  }
+  .card.card-compare .compare-pane .map-wrap {
+    height: 440px;
+    border-top: none;
+    border-bottom: none;
+  }
+  .modal-compare-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    width: 100%;
+    height: min(680px, 78vh);
+  }
+  .modal-compare-grid .compare-pane {
+    height: 100%;
+  }
+  .modal-compare-grid .compare-pane .map-wrap {
+    flex: 1;
+    height: auto;
+    border: none;
+  }
+  @media (max-width: 900px) {
+    .compare-pane {
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+    }
+    .compare-pane:last-child {
+      border-bottom: none;
+    }
+  }
   .feat-pills {
     display: flex;
     flex-wrap: wrap;
@@ -386,6 +453,9 @@
   .modal-map {
     width: 100%;
     height: min(640px, 75vh);
+  }
+  .card-compare .maplibregl-ctrl-attrib {
+    display: none;
   }
   .maplibregl-ctrl-attrib {
     font-size: 9px !important;
@@ -516,14 +586,371 @@ let cardObserver = null;
 let overviewMap = null;
 let overviewHoverPopup = null;
 let modalMap = null;
+let modalMaps = [];
 let modalMarkers = [];
 let modalHoverPopup = null;
 let modalRenderSpec = null;
 let weightsInitialized = false;
 let currentWeightOverrides = null;
+const baseStyleCache = {};
 
 function styleUrl() {
   return `/map-styles/${mapTheme === "daylight" ? "daylight" : "dark"}.json`;
+}
+
+async function fetchBaseStyle(theme) {
+  const key = theme === "daylight" ? "daylight" : "dark";
+  if (!baseStyleCache[key]) {
+    const resp = await fetch(`/map-styles/${key}.json`);
+    if (!resp.ok) throw new Error(`Failed to fetch ${key} map style (${resp.status})`);
+    baseStyleCache[key] = await resp.json();
+  }
+  return JSON.parse(JSON.stringify(baseStyleCache[key]));
+}
+
+function buildVariantStyle(baseStyle, theme, variantId) {
+  const style = JSON.parse(JSON.stringify(baseStyle));
+  if (!variantId || variantId === "baseline") return style;
+
+  const isDaylight = theme === "daylight";
+  const layers = style.layers || [];
+
+  if (variantId === "legacy_before") {
+    // Reconstruct the pre-unification style for side-by-side regression review against live style.
+    if (!isDaylight) {
+      const roadLayer = layers.find(l => l.id === "highway_name_other");
+      if (roadLayer) {
+        if (Array.isArray(roadLayer.filter)) {
+          roadLayer.filter = roadLayer.filter.filter(
+            clause => !(Array.isArray(clause) && clause[0] === "!=" && Array.isArray(clause[1]) && clause[1][1] === "class" && clause[2] === "path")
+          );
+        }
+        roadLayer.layout = {
+          ...(roadLayer.layout || {}),
+          "text-size": 10,
+          "text-max-angle": 30,
+          "text-transform": "uppercase",
+        };
+        roadLayer.paint = {
+          "text-color": "rgba(80, 78, 78, 1)",
+          "text-halo-blur": 0,
+          "text-halo-color": "rgba(0, 0, 0, 1)",
+          "text-halo-width": 1,
+          "text-translate": [0, 0],
+        };
+      }
+      const featured = layers.find(l => l.id === "bike-routes-featured-labels");
+      if (featured) {
+        featured.paint = {
+          ...(featured.paint || {}),
+          "text-color": ["match", ["coalesce", ["get", "featured_tier"], "signature"], "loop", "#fbbf24", "#67e8f9"],
+          "text-halo-color": "rgba(11, 15, 23, 0.92)",
+          "text-halo-width": 1.9,
+        };
+      }
+    } else {
+      const pathLayer = layers.find(l => l.id === "highway-name-path");
+      if (pathLayer) {
+        pathLayer.layout = { ...(pathLayer.layout || {}), visibility: "visible" };
+        pathLayer.paint = { "text-color": "#1f2937", "text-halo-color": "rgba(255,255,255,0.92)", "text-halo-width": 0.5 };
+      }
+      for (const rid of ["highway-name-minor", "highway-name-major"]) {
+        const roadLayer = layers.find(l => l.id === rid);
+        if (roadLayer) {
+          roadLayer.paint = { "text-color": "#1f2937", "text-halo-blur": 0.5, "text-halo-width": 1 };
+        }
+      }
+      const featured = layers.find(l => l.id === "bike-routes-featured-labels");
+      if (featured) {
+        featured.paint = {
+          ...(featured.paint || {}),
+          "text-color": ["match", ["coalesce", ["get", "featured_tier"], "signature"], "loop", "#b45309", "#075985"],
+          "text-halo-color": "rgba(255, 255, 255, 0.92)",
+          "text-halo-width": 1.9,
+        };
+      }
+    }
+    // Move bike-routes label layers back below road-name layers to reflect old collision priority.
+    const demoted = [];
+    for (const pid of ["bike-routes-featured-labels", "bike-routes-labels"]) {
+      const idx = layers.findIndex(l => l.id === pid);
+      if (idx >= 0) demoted.push(layers.splice(idx, 1)[0]);
+    }
+    const featLineIdx = layers.findIndex(l => l.id === "bike-routes-featured");
+    if (featLineIdx >= 0 && demoted.length) {
+      layers.splice(featLineIdx + 1, 0, ...demoted);
+    }
+    style.layers = layers;
+    return style;
+  }
+
+  const excludePathFromFilter = (layer) => {
+    if (!layer || !Array.isArray(layer.filter)) return;
+    if (layer.filter[0] === "all") {
+      layer.filter = [...layer.filter, ["!=", ["get", "class"], "path"]];
+    } else {
+      layer.filter = ["all", layer.filter, ["!=", ["get", "class"], "path"]];
+    }
+  };
+
+  const isUnified = variantId === "unified_basemap" || variantId === "unified_subtle_bold";
+  const useBoldFeatured = variantId === "unified_subtle_bold";
+
+  if (isUnified) {
+    // Unified cartographic typography across basemap roads and all bike-route/trail labels:
+    // same neutral palette, Title Case, zoom-scaled sizing, and strong 1.9px knockout halo over centerlines.
+    const textColor = isDaylight ? "#1f2937" : "#d1d5db";
+    const featuredTextColor = isDaylight ? "#111827" : "#e5e7eb";
+    const haloColor = isDaylight ? "rgba(255, 255, 255, 0.96)" : "rgba(11, 15, 23, 0.96)";
+    const unifiedSize = ["interpolate", ["linear"], ["zoom"], 12, 10.5, 14, 11.5, 17, 13.0];
+
+    if (!isDaylight) {
+      const roadLayer = layers.find(l => l.id === "highway_name_other");
+      if (roadLayer) {
+        excludePathFromFilter(roadLayer);
+        const nextLayout = {
+          ...(roadLayer.layout || {}),
+          "text-font": ["Noto Sans Regular"],
+          "text-size": unifiedSize,
+          "text-max-angle": 40,
+        };
+        delete nextLayout["text-transform"];
+        roadLayer.layout = nextLayout;
+        roadLayer.paint = {
+          ...(roadLayer.paint || {}),
+          "text-color": textColor,
+          "text-halo-color": haloColor,
+          "text-halo-width": 1.9,
+          "text-halo-blur": 0.35,
+        };
+      }
+      const motorwayLayer = layers.find(l => l.id === "highway_name_motorway");
+      if (motorwayLayer) {
+        motorwayLayer.paint = {
+          ...(motorwayLayer.paint || {}),
+          "text-color": textColor,
+          "text-halo-color": haloColor,
+          "text-halo-width": 1.8,
+        };
+      }
+    } else {
+      const pathLayer = layers.find(l => l.id === "highway-name-path");
+      if (pathLayer) {
+        pathLayer.layout = { ...(pathLayer.layout || {}), visibility: "none" };
+      }
+      for (const rid of ["highway-name-minor", "highway-name-major"]) {
+        const roadLayer = layers.find(l => l.id === rid);
+        if (roadLayer) {
+          roadLayer.layout = {
+            ...(roadLayer.layout || {}),
+            "text-font": ["Noto Sans Regular"],
+            "text-size": unifiedSize,
+            "text-max-angle": 40,
+          };
+          roadLayer.paint = {
+            ...(roadLayer.paint || {}),
+            "text-color": textColor,
+            "text-halo-color": haloColor,
+            "text-halo-width": 1.9,
+            "text-halo-blur": 0.3,
+          };
+        }
+      }
+    }
+
+    const bikeLabels = layers.find(l => l.id === "bike-routes-labels");
+    if (bikeLabels) {
+      bikeLabels.layout = {
+        ...(bikeLabels.layout || {}),
+        "text-font": ["Noto Sans Regular"],
+        "text-size": unifiedSize,
+        "text-max-angle": 45,
+        "symbol-spacing": 280,
+      };
+      bikeLabels.paint = {
+        ...(bikeLabels.paint || {}),
+        "text-color": textColor,
+        "text-halo-color": haloColor,
+        "text-halo-width": 1.9,
+        "text-halo-blur": 0.35,
+      };
+    }
+
+    const featuredLabels = layers.find(l => l.id === "bike-routes-featured-labels");
+    if (featuredLabels) {
+      featuredLabels.layout = {
+        ...(featuredLabels.layout || {}),
+        "text-font": [useBoldFeatured ? "Noto Sans Bold" : "Noto Sans Regular"],
+        "text-size": useBoldFeatured
+          ? ["interpolate", ["linear"], ["zoom"], 10, 10.5, 14, 12.0, 17, 13.5]
+          : unifiedSize,
+        "text-max-angle": 45,
+        "symbol-spacing": 300,
+      };
+      featuredLabels.paint = {
+        ...(featuredLabels.paint || {}),
+        "text-color": useBoldFeatured ? featuredTextColor : textColor,
+        "text-halo-color": haloColor,
+        "text-halo-width": 1.9,
+        "text-halo-blur": 0.35,
+      };
+    }
+  } else {
+    // Legacy comparison variants (retained for backwards compatibility)
+    if (!isDaylight) {
+      const roadLayer = layers.find(l => l.id === "highway_name_other");
+      if (roadLayer) {
+        roadLayer.layout = {
+          ...(roadLayer.layout || {}),
+          "text-size": ["interpolate", ["linear"], ["zoom"], 12, 10.0, 15, 11.5, 17, 13.0],
+          "text-letter-spacing": 0.04,
+        };
+        roadLayer.paint = {
+          ...(roadLayer.paint || {}),
+          "text-color": "#b8c4d4",
+          "text-halo-color": "rgba(11, 15, 23, 0.96)",
+          "text-halo-width": 1.9,
+          "text-halo-blur": 0.4,
+        };
+      }
+      const motorwayLayer = layers.find(l => l.id === "highway_name_motorway");
+      if (motorwayLayer) {
+        motorwayLayer.paint = {
+          ...(motorwayLayer.paint || {}),
+          "text-color": "#cbd5e1",
+          "text-halo-color": "rgba(11, 15, 23, 0.96)",
+          "text-halo-width": 1.8,
+        };
+      }
+    } else {
+      for (const rid of ["highway-name-minor", "highway-name-major"]) {
+        const roadLayer = layers.find(l => l.id === rid);
+        if (roadLayer) {
+          roadLayer.paint = {
+            ...(roadLayer.paint || {}),
+            "text-color": "#0f172a",
+            "text-halo-color": "rgba(255, 255, 255, 0.96)",
+            "text-halo-width": 1.9,
+            "text-halo-blur": 0.3,
+          };
+        }
+      }
+    }
+
+    if (variantId === "hide_basemap_paths") {
+      if (!isDaylight) {
+        const roadLayer = layers.find(l => l.id === "highway_name_other");
+        excludePathFromFilter(roadLayer);
+      } else {
+        const pathLayer = layers.find(l => l.id === "highway-name-path");
+        if (pathLayer) {
+          pathLayer.layout = { ...(pathLayer.layout || {}), visibility: "none" };
+        }
+      }
+    } else if (variantId === "style_basemap_paths") {
+      if (!isDaylight) {
+        const roadIdx = layers.findIndex(l => l.id === "highway_name_other");
+        if (roadIdx >= 0) {
+          excludePathFromFilter(layers[roadIdx]);
+          const pathLayer = {
+            id: "highway_name_path",
+            type: "symbol",
+            source: "openmaptiles",
+            "source-layer": "transportation_name",
+            minzoom: 13,
+            filter: [
+              "all",
+              ["==", ["get", "class"], "path"],
+              ["match", ["geometry-type"], ["LineString", "MultiLineString"], true, false],
+            ],
+            layout: {
+              "symbol-placement": "line",
+              "symbol-spacing": 250,
+              "text-field": [
+                "case",
+                ["has", "name:nonlatin"],
+                ["concat", ["get", "name:latin"], " ", ["get", "name:nonlatin"]],
+                ["coalesce", ["get", "name_en"], ["get", "name"]],
+              ],
+              "text-font": ["Noto Sans Regular"],
+              "text-max-angle": 30,
+              "text-pitch-alignment": "viewport",
+              "text-rotation-alignment": "map",
+              "text-size": ["interpolate", ["linear"], ["zoom"], 13, 10.5, 16, 11.8],
+              "text-padding": 3,
+            },
+            paint: {
+              "text-color": "#e2e8f0",
+              "text-halo-color": "rgba(11, 15, 23, 0.96)",
+              "text-halo-width": 1.9,
+              "text-halo-blur": 0.4,
+            },
+          };
+          layers.splice(roadIdx + 1, 0, pathLayer);
+        }
+      } else {
+        const pathLayer = layers.find(l => l.id === "highway-name-path");
+        if (pathLayer) {
+          pathLayer.paint = {
+            ...(pathLayer.paint || {}),
+            "text-color": "#1e293b",
+            "text-halo-color": "rgba(255, 255, 255, 0.96)",
+            "text-halo-width": 1.9,
+            "text-halo-blur": 0.3,
+          };
+        }
+      }
+    }
+  }
+
+  // Promote bike-routes label layers above highway/path name layers so trail labels win collisions.
+  const promotedIds = ["bike-routes-labels", "bike-routes-featured-labels"];
+  const promoted = [];
+  for (const pid of promotedIds) {
+    const idx = layers.findIndex(l => l.id === pid);
+    if (idx >= 0) promoted.push(layers.splice(idx, 1)[0]);
+  }
+  if (promoted.length) {
+    const anchorIds = isDaylight
+      ? ["highway-name-major", "highway-name-minor", "highway-name-path"]
+      : ["highway_name_motorway", "highway_name_path", "highway_name_other"];
+    let anchorIdx = -1;
+    for (const aid of anchorIds) {
+      const idx = layers.findIndex(l => l.id === aid);
+      if (idx > anchorIdx) anchorIdx = idx;
+    }
+    const insertAt = anchorIdx >= 0 ? anchorIdx + 1 : layers.length;
+    // Place bike-routes-labels first, then bike-routes-featured-labels highest so featured wins over all.
+    layers.splice(insertAt, 0, ...promoted);
+  }
+
+  style.layers = layers;
+  return style;
+}
+
+async function resolveVariantStyle(variantId) {
+  const base = await fetchBaseStyle(mapTheme);
+  return buildVariantStyle(base, mapTheme, variantId);
+}
+
+function wireSyncedMaps(maps) {
+  let syncing = false;
+  maps.forEach((srcMap) => {
+    srcMap.on("move", () => {
+      if (syncing) return;
+      syncing = true;
+      const center = srcMap.getCenter();
+      const zoom = srcMap.getZoom();
+      const bearing = srcMap.getBearing();
+      const pitch = srcMap.getPitch();
+      maps.forEach((dstMap) => {
+        if (dstMap !== srcMap) {
+          dstMap.jumpTo({ center, zoom, bearing, pitch });
+        }
+      });
+      syncing = false;
+    });
+  });
 }
 
 function escapeHtml(str) {
@@ -969,19 +1396,72 @@ function applyLayerInspectionToMap(targetMap, inspection, layerColors, markerSin
 }
 
 function unmountCardMap(entry) {
-  if (!entry || !entry.map) return;
-  entry.markers.forEach(m => m.remove());
-  entry.markers = [];
-  try { entry.map.remove(); } catch (_) {}
-  entry.map = null;
+  if (!entry) return;
+  if (entry.maps && entry.maps.length) {
+    entry.maps.forEach(m => { try { m.remove(); } catch (_) {} });
+    entry.maps = [];
+  }
+  if (entry.map) {
+    entry.markers.forEach(m => m.remove());
+    entry.markers = [];
+    try { entry.map.remove(); } catch (_) {}
+    entry.map = null;
+  }
+  entry.mounting = false;
   activeCardMapOrder = activeCardMapOrder.filter(x => x !== entry);
 }
 
-function mountCardMap(entry) {
-  if (!entry || entry.map) return;
-  while (activeCardMapOrder.length >= MAX_ACTIVE_CARD_MAPS) {
+async function mountCardMap(entry) {
+  if (!entry || entry.map || (entry.maps && entry.maps.length) || entry.mounting) return;
+  const variants = entry.inspection?.compare_variants || [];
+  const slotsNeeded = variants.length > 0 ? variants.length : 1;
+  const activeSlots = () => activeCardMapOrder.reduce((sum, item) => sum + ((item.maps && item.maps.length) || (item.map ? 1 : 0)), 0);
+  while (activeCardMapOrder.length > 0 && activeSlots() + slotsNeeded > MAX_ACTIVE_CARD_MAPS + (variants.length > 0 ? 2 : 0)) {
     const oldest = activeCardMapOrder.shift();
     if (oldest && oldest !== entry) unmountCardMap(oldest);
+  }
+
+  if (variants.length > 0) {
+    entry.mounting = true;
+    try {
+      const baseStyle = await fetchBaseStyle(mapTheme);
+      if (!entry.mounting) return;
+      const initialCenter = toLngLat(entry.center);
+      const initialZoom = entry.zoom || 16.5;
+      const maps = [];
+      for (let vIdx = 0; vIdx < variants.length; vIdx += 1) {
+        const variant = variants[vIdx];
+        const container = document.getElementById(`${entry.containerId}-v${vIdx}`);
+        if (!container) continue;
+        const map = new maplibregl.Map({
+          container,
+          style: buildVariantStyle(baseStyle, mapTheme, variant.id),
+          center: initialCenter,
+          zoom: initialZoom,
+          scrollZoom: false,
+          attributionControl: false,
+        });
+        if (vIdx === variants.length - 1) {
+          map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
+        }
+        map.on("style.load", () => {
+          applyLayerInspectionToMap(map, entry.inspection, latestData?.official_layer_colors, []);
+          map.jumpTo({ center: initialCenter, zoom: initialZoom });
+        });
+        if (vIdx === 0) {
+          map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-left");
+        }
+        maps.push(map);
+      }
+      wireSyncedMaps(maps);
+      entry.maps = maps;
+      entry.mounting = false;
+      activeCardMapOrder.push(entry);
+    } catch (err) {
+      entry.mounting = false;
+      console.error("Failed to mount comparison maps:", err);
+    }
+    return;
   }
 
   const container = document.getElementById(entry.containerId);
@@ -1039,10 +1519,12 @@ function applyFilter() {
     else if (activeFilter === "layer") show = card.dataset.kind === "layer";
     card.style.display = show ? "" : "none";
     const entry = cardEntries[idx];
-    if (!show && entry?.map) {
+    if (!show && (entry?.map || (entry?.maps && entry.maps.length))) {
       unmountCardMap(entry);
     } else if (show && entry?.map) {
       setTimeout(() => entry.map?.resize(), 20);
+    } else if (show && entry?.maps && entry.maps.length) {
+      setTimeout(() => entry.maps.forEach(m => m.resize()), 20);
     }
   });
 }
@@ -1255,12 +1737,15 @@ function renderDashboard(data) {
   const routeCount = (data.routes || []).length;
   (data.layer_inspections || []).forEach((insp, lIdx) => {
     const mapIdx = routeCount + lIdx;
+    const variants = insp.compare_variants || [];
+    const isCompare = variants.length > 0;
     const card = document.createElement("div");
-    card.className = "card" + (insp.status === "FAIL" ? " failed" : "");
+    card.className = "card" + (insp.status === "FAIL" ? " failed" : "") + (isCompare ? " card-compare" : "");
     card.dataset.kind = "layer";
     card.dataset.status = insp.status.toLowerCase();
     card.dataset.group = insp.group || "broomfield";
     card.dataset.cardIdx = String(mapIdx);
+    card.dataset.inspectionId = insp.id || "";
 
     const statusBadge = insp.status === "PASS"
       ? `<span class="badge badge-pass">PASS</span>`
@@ -1270,12 +1755,42 @@ function renderDashboard(data) {
       : "";
     const counts = insp.counts || {};
     const subCounts = insp.subtype_counts || {};
-    const modeLabel = insp.render_source === "pmtiles" ? "LIVE PMTILES" : "BIKE LAYER";
+    const modeLabel = isCompare ? "SIDE-BY-SIDE" : (insp.render_source === "pmtiles" ? "LIVE PMTILES" : "BIKE LAYER");
     const featLegendMap = Object.fromEntries((data.featured_routes_legend || []).map(f => [f.slug, f]));
     const featPills = (insp.featured_routes || []).map(slug => {
       const meta = featLegendMap[slug] || { label: slug, color: "#38bdf8" };
       return `<span class="feat-pill"><span class="feat-dot" style="background:${meta.color}"></span>${escapeHtml(meta.label)}</span>`;
     }).join("");
+
+    const mapBodyHtml = isCompare
+      ? `<div class="compare-grid">
+          ${variants.map((v, vIdx) => `
+            <div class="compare-pane" data-variant="${escapeHtml(v.id)}">
+              <div class="compare-pane-head">
+                <div class="compare-pane-title">
+                  <span>${escapeHtml(v.label)}</span>
+                  <span class="badge badge-info">${escapeHtml(v.badge || v.id)}</span>
+                </div>
+                <div class="compare-pane-summary">${escapeHtml(v.summary || "")}</div>
+              </div>
+              <div class="map-wrap">
+                <div class="route-map" id="map-${mapIdx}-v${vIdx}"></div>
+                ${vIdx === variants.length - 1 ? `
+                  <div class="map-actions">
+                    <button class="map-btn" data-reset="${mapIdx}">Reset Sync</button>
+                  </div>
+                ` : ""}
+              </div>
+            </div>
+          `).join("")}
+        </div>`
+      : `<div class="map-wrap">
+          <div class="route-map" id="map-${mapIdx}"></div>
+          <div class="map-actions">
+            <button class="map-btn" data-reset="${mapIdx}">Reset</button>
+            <button class="map-btn" data-expand-layer="${lIdx}">Expand</button>
+          </div>
+        </div>`;
 
     card.innerHTML = `
       <div class="card-head">
@@ -1293,13 +1808,7 @@ function renderDashboard(data) {
         </div>
         ${featPills ? `<div class="feat-pills">${featPills}</div>` : ""}
       </div>
-      <div class="map-wrap">
-        <div class="route-map" id="map-${mapIdx}"></div>
-        <div class="map-actions">
-          <button class="map-btn" data-reset="${mapIdx}">Reset</button>
-          <button class="map-btn" data-expand-layer="${lIdx}">Expand</button>
-        </div>
-      </div>
+      ${mapBodyHtml}
       <div class="card-foot">
         ${errHtml}
         <div>${escapeHtml(insp.description || "Official bike routes layer viewport inspection")}</div>
@@ -1310,6 +1819,8 @@ function renderDashboard(data) {
       containerId: `map-${mapIdx}`,
       cardEl: card,
       map: null,
+      maps: [],
+      mounting: false,
       markers: [],
       center: insp.center,
       zoom: insp.zoom || 16,
@@ -1440,7 +1951,9 @@ document.getElementById("cards-grid").addEventListener("click", e => {
   const resetIdx = e.target.getAttribute("data-reset");
   if (resetIdx !== null) {
     const entry = cardEntries[Number(resetIdx)];
-    if (entry && entry.map) {
+    if (entry && entry.maps && entry.maps.length && entry.center) {
+      entry.maps[0].easeTo({ center: toLngLat(entry.center), zoom: entry.zoom || 16.5, bearing: 0, pitch: 0, duration: 300 });
+    } else if (entry && entry.map) {
       if (entry.bounds) entry.map.fitBounds(entry.bounds, { padding: 22, duration: 300 });
       else if (entry.center) entry.map.easeTo({ center: toLngLat(entry.center), zoom: entry.zoom || 16, duration: 300 });
     }
@@ -1508,12 +2021,26 @@ document.getElementById("btn-weights-reset").addEventListener("click", () => {
   fetchGoldenRoutes(null);
 });
 
-document.getElementById("btn-basemap").addEventListener("click", function() {
+document.getElementById("btn-basemap").addEventListener("click", async function() {
   mapTheme = mapTheme === "dark" ? "daylight" : "dark";
   this.textContent = mapTheme === "dark" ? "Daylight Map" : "Dark Map";
   const url = styleUrl();
+  let baseStyle = null;
+  try {
+    baseStyle = await fetchBaseStyle(mapTheme);
+  } catch (err) {
+    console.error("Failed to fetch base style on theme switch:", err);
+  }
   cardEntries.forEach(entry => {
-    if (entry.map) entry.map.setStyle(url);
+    if (entry.map) {
+      entry.map.setStyle(url);
+    } else if (entry.maps && entry.maps.length && baseStyle) {
+      const variants = entry.inspection?.compare_variants || [];
+      entry.maps.forEach((m, vIdx) => {
+        const variant = variants[vIdx];
+        if (variant) m.setStyle(buildVariantStyle(baseStyle, mapTheme, variant.id));
+      });
+    }
   });
   if (overviewMap) overviewMap.setStyle(url);
   if (modalMap) modalMap.setStyle(url);
@@ -1522,6 +2049,20 @@ document.getElementById("btn-basemap").addEventListener("click", function() {
 document.getElementById("btn-rerun").addEventListener("click", () => {
   fetchGoldenRoutes(currentWeightOverrides);
 });
+
+const urlParams = new URLSearchParams(window.location.search);
+const initFilter = urlParams.get("filter");
+if (initFilter && ["all", "failed", "broomfield", "boulder", "layer"].includes(initFilter)) {
+  activeFilter = initFilter;
+  document.querySelectorAll("[data-filter]").forEach(b => {
+    b.classList.toggle("active", b.getAttribute("data-filter") === activeFilter);
+  });
+}
+const initTheme = urlParams.get("theme");
+if (initTheme === "daylight") {
+  mapTheme = "daylight";
+  document.getElementById("btn-basemap").textContent = "Dark Map";
+}
 
 fetchGoldenRoutes(null);
 </script>

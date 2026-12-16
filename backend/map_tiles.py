@@ -268,7 +268,9 @@ def create_map_tiles_blueprint():
         if theme not in MAP_STYLES:
             return jsonify({"error": "unknown_map_style", "theme": theme}), 404
         base_url = resolve_public_base_url(request)
-        style = render_style_json(theme, base_url)
+        store = get_tile_store()
+        _, version = store.get_reader_and_version()
+        style = render_style_json(theme, base_url, tile_store=store)
         if style is None:
             return jsonify({"error": "style_template_missing", "theme": theme}), 500
 
@@ -278,6 +280,7 @@ def create_map_tiles_blueprint():
             "ETag": etag,
             "Cache-Control": STYLE_CACHE_CONTROL,
             "Vary": "Host, X-Forwarded-Proto, Accept-Encoding",
+            "X-Bike-Tile-Version": version or "unavailable",
         }
         if _etag_matches(request.headers.get("If-None-Match"), etag):
             return Response(status=304, headers=headers)

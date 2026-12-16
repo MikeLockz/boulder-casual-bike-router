@@ -88,6 +88,7 @@ final class OfflineMapManager {
     var expectedResources: UInt64 = 0
     var completedBytes: UInt64 = 0
     var downloadedThemeId: String? = nil
+    var downloadedStyleRevision: String? = nil
     var lastUpdatedAt: Date? = nil
 
     private var activePack: MLNOfflinePack?
@@ -97,6 +98,7 @@ final class OfflineMapManager {
         let key: String
         let name: String
         let themeId: String
+        let styleRevision: String?
         let createdAt: Date
     }
 
@@ -120,6 +122,7 @@ final class OfflineMapManager {
             activePack = pack
             if let ctx = decodeContext(from: pack.context) {
                 downloadedThemeId = ctx.themeId
+                downloadedStyleRevision = ctx.styleRevision
                 lastUpdatedAt = ctx.createdAt
             }
             syncState(from: pack)
@@ -131,11 +134,39 @@ final class OfflineMapManager {
             expectedResources = 0
             completedBytes = 0
             downloadedThemeId = nil
+            downloadedStyleRevision = nil
             lastUpdatedAt = nil
         }
     }
 
-    func downloadPack(styleURL: URL, theme: MapTheme) {
+    func hasUpdateAvailable(liveStyleRevision: String?) -> Bool {
+        guard status == .downloaded,
+              let live = APIService.normalizeStyleRevision(liveStyleRevision) else {
+            return false
+        }
+        return downloadedStyleRevision != live
+    }
+
+    /// Marks MapLibre's ambient cache stale so the next map render revalidates style JSON and tiles
+    /// without removing any downloaded offline pack.
+    func invalidateAmbientCache() async {
+        await withCheckedContinuation { continuation in
+            MLNOfflineStorage.shared.invalidateAmbientCache { _ in
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Clears MapLibre's ambient cache (preserving any downloaded offline pack).
+    func clearAmbientCache() async {
+        await withCheckedContinuation { continuation in
+            MLNOfflineStorage.shared.clearAmbientCache { _ in
+                continuation.resume()
+            }
+        }
+    }
+
+    func downloadPack(styleURL: URL, theme: MapTheme, styleRevision: String? = nil) {
         if let existing = activePack {
             // Remove previous pack first, then re-download cleanly for the requested style/version
             MLNOfflineStorage.shared.removePack(existing) { [weak self] error in
@@ -146,16 +177,16 @@ final class OfflineMapManager {
                         return
                     }
                     self.activePack = nil
-                    self.startFreshDownload(styleURL: styleURL, theme: theme)
+                    self.startFreshDownload(styleURL: styleURL, theme: theme, styleRevision: styleRevision)
                 }
             }
         } else {
-            startFreshDownload(styleURL: styleURL, theme: theme)
+            startFreshDownload(styleURL: styleURL, theme: theme, styleRevision: styleRevision)
         }
     }
 
-    func updatePack(styleURL: URL, theme: MapTheme) {
-        downloadPack(styleURL: styleURL, theme: theme)
+    func updatePack(styleURL: URL, theme: MapTheme, styleRevision: String? = nil) {
+        downloadPack(styleURL: styleURL, theme: theme, styleRevision: styleRevision)
     }
 
     func deletePack() {
@@ -178,12 +209,13 @@ final class OfflineMapManager {
                 self.expectedResources = 0
                 self.completedBytes = 0
                 self.downloadedThemeId = nil
+                self.downloadedStyleRevision = nil
                 self.lastUpdatedAt = nil
             }
         }
     }
 
-    private func startFreshDownload(styleURL: URL, theme: MapTheme) {
+    private func startFreshDownload(styleURL: URL, theme: MapTheme, styleRevision: String?) {
         MLNOfflineStorage.shared.setMaximumAllowedMapboxTiles(Self.maxAllowedTiles)
 
         let region = MLNTilePyramidOfflineRegion(
@@ -193,10 +225,12 @@ final class OfflineMapManager {
             toZoomLevel: Self.maxZoom
         )
 
+        let normalizedRev = APIService.normalizeStyleRevision(styleRevision)
         let context = PackContext(
             key: Self.packContextKey,
             name: Self.packName,
             themeId: theme.rawValue,
+            styleRevision: normalizedRev,
             createdAt: Date()
         )
         guard let contextData = try? JSONEncoder().encode(context) else {
@@ -210,6 +244,7 @@ final class OfflineMapManager {
         expectedResources = 0
         completedBytes = 0
         downloadedThemeId = theme.rawValue
+        downloadedStyleRevision = normalizedRev
         lastUpdatedAt = context.createdAt
 
         MLNOfflineStorage.shared.addPack(for: region, withContext: contextData) { [weak self] pack, error in

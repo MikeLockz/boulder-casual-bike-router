@@ -1,0 +1,616 @@
+#!/usr/bin/env python3
+"""Repeatable release, deployment, and verification CLI for Colorado Bike Map.
+
+Usage:
+  python3 tools/ship.py status               # Inspect sync status across git, data, edge, prod, local, and iOS
+  python3 tools/ship.py deploy               # Ship pushed main -> apps host + Cloudflare Edge + verify live
+  python3 tools/ship.py deploy --local --sim # Also refresh local Docker and rebuild/launch iOS Simulator
+  python3 tools/ship.py ios-sim              # Build, install, and launch the iOS app on iPhone 17 Pro Simulator
+
+This replaces the manual multi-step checklist whenever map tiles, styles, web, backend, or iOS change.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_SLUG = "MikeLockz/colorado-bike-map"
+DATA_BUNDLE_PATH = REPO_ROOT / "backend" / "data_bundle.json"
+LOCAL_PMTILES_PATH = REPO_ROOT / "backend" / "bike-routes.pmtiles"
+PROD_ORIGIN = "https://bike.lockdev.com"
+LOCAL_ORIGIN = "http://localhost:8081"
+IOS_PROJECT = REPO_ROOT / "ios" / "ColoradoBikeMap" / "ColoradoBikeMap.xcodeproj"
+IOS_SCHEME = "ColoradoBikeMap"
+DEFAULT_SIMULATOR = "iPhone 17 Pro"
+
+
+def run_capture(cmd: list[str], *, cwd: Path = REPO_ROOT, check: bool = False) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=check)
+
+
+def run_stream(cmd: list[str], *, cwd: Path = REPO_ROOT, dry_run: bool = False) -> None:
+    printable = " ".join(cmd)
+    print(f"$ {printable}", flush=True)
+    if dry_run:
+        return
+    subprocess.run(cmd, cwd=cwd, check=True)
+
+
+def http_get_json(url: str, timeout: float = 8.0) -> tuple[int | None, dict[str, str], dict | None]:
+    req = urllib.request.Request(url, headers={"User-Agent": "ColoradoBikeMap-ShipCLI/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            body = resp.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(body)
+            except json.JSONDecodeError:
+                parsed = None
+            return resp.status, headers, parsed
+    except urllib.error.HTTPError as exc:
+        headers = {k.lower(): v for k, v in exc.headers.items()}
+        return exc.code, headers, None
+    except Exception:
+        return None, {}, None
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def expected_tile_info() -> tuple[str, str, str]:
+    bundle = json.loads(DATA_BUNDLE_PATH.read_text(encoding="utf-8"))
+    bundle_tag = bundle.get("tag", "")
+    pmtiles_sha = (bundle.get("files") or {}).get("bike-routes.pmtiles", "")
+    tile_version = f"br-{pmtiles_sha[:10]}" if pmtiles_sha else "unknown"
+    return bundle_tag, pmtiles_sha, tile_version
+
+
+def git_info() -> dict[str, object]:
+    branch = run_capture(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
+    head = run_capture(["git", "rev-parse", "HEAD"]).stdout.strip()
+    origin_main = run_capture(["git", "rev-parse", "origin/main"]).stdout.strip()
+    dirty_lines = [
+        line for line in run_capture(["git", "status", "--porcelain"]).stdout.splitlines() if line.strip()
+    ]
+    ios_commit_ts_raw = run_capture(["git", "log", "-1", "--format=%ct", "--", "ios/"]).stdout.strip()
+    ios_commit_sha = run_capture(["git", "log", "-1", "--format=%h", "--", "ios/"]).stdout.strip()
+    return {
+        "branch": branch,
+        "head": head,
+        "head_short": head[:7],
+        "origin_main": origin_main,
+        "pushed": bool(head and head == origin_main),
+        "dirty_files": dirty_lines,
+        "ios_commit_ts": int(ios_commit_ts_raw) if ios_commit_ts_raw.isdigit() else 0,
+        "ios_commit_sha": ios_commit_sha,
+    }
+
+
+def latest_ios_build_mtime(sdk_dir: str) -> float | None:
+    derived_root = Path.home() / "Library" / "Developer" / "Xcode" / "DerivedData"
+    if not derived_root.exists():
+        return None
+    candidates = list(derived_root.glob(f"ColoradoBikeMap-*/Build/Products/Debug-{sdk_dir}/ColoradoBikeMap.app"))
+    if not candidates:
+        return None
+    return max(c.stat().st_mtime for c in candidates)
+
+
+def format_ts(ts: float | None) -> str:
+    if not ts:
+        return "never"
+    return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def github_release_exists(tag: str) -> bool:
+    res = run_capture(["gh", "release", "view", tag, "--repo", REPO_SLUG])
+    return res.returncode == 0
+
+
+def print_status(*, strict: bool = False) -> int:
+    g = git_info()
+    bundle_tag, expected_sha, expected_ver = expected_tile_info()
+
+    local_pmtiles_ver = "missing"
+    if LOCAL_PMTILES_PATH.exists():
+        local_pmtiles_ver = f"br-{sha256_file(LOCAL_PMTILES_PATH)[:10]}"
+
+    cf_check = run_capture([sys.executable, str(REPO_ROOT / "cloudflare" / "build_styles.py"), "--check"])
+    styles_synced = cf_check.returncode == 0
+
+    data_release_ok = github_release_exists(bundle_tag) if bundle_tag else False
+    apps_release_tag = f"apps-{g['head']}"
+    apps_release_ok = github_release_exists(apps_release_tag)
+
+    edge_status, _, edge_health = http_get_json(f"{PROD_ORIGIN}/edge-health")
+    edge_ver = (edge_health or {}).get("active_version") if edge_status == 200 else None
+    edge_style_status, edge_style_headers, _ = http_get_json(f"{PROD_ORIGIN}/map-styles/dark.json")
+    edge_etag = edge_style_headers.get("etag") if edge_style_status == 200 else None
+
+    prod_cfg_status, _, prod_cfg = http_get_json(f"{PROD_ORIGIN}/api/config")
+    prod_apps_ver = ((prod_cfg or {}).get("tile_versions") or {}).get("bike_routes") if prod_cfg_status == 200 else None
+
+    local_style_status, local_style_headers, local_style = http_get_json(f"{LOCAL_ORIGIN}/map-styles/dark.json")
+    local_ver = None
+    if local_style_status == 200:
+        local_ver = local_style_headers.get("x-bike-tile-version")
+        if not local_ver and isinstance(local_style, dict):
+            url = ((local_style.get("sources") or {}).get("bike-routes") or {}).get("url", "")
+            parts = url.split("/tiles/")
+            if len(parts) == 2:
+                local_ver = parts[1].split("/")[0]
+
+    sim_mtime = latest_ios_build_mtime("iphonesimulator")
+    dev_mtime = latest_ios_build_mtime("iphoneos")
+    ios_commit_ts = int(g["ios_commit_ts"])
+
+    problems: list[str] = []
+
+    def row(name: str, ok: bool | None, detail: str) -> None:
+        icon = "OK  " if ok is True else ("WARN" if ok is None else "DIFF")
+        print(f"[{icon}] {name:<22} {detail}")
+        if ok is False:
+            problems.append(f"{name}: {detail}")
+
+    print(f"Colorado Bike Map Ship Status (target tile version: {expected_ver}, bundle: {bundle_tag})\n")
+    row(
+        "git main",
+        bool(g["branch"] == "main" and g["pushed"]),
+        f"branch={g['branch']} HEAD={g['head_short']} pushed={g['pushed']} dirty={len(g['dirty_files'])}",
+    )
+    row(
+        "local pmtiles/styles",
+        local_pmtiles_ver == expected_ver and styles_synced,
+        f"disk={local_pmtiles_ver} expected={expected_ver} cf_styles_sync={styles_synced}",
+    )
+    row(
+        "github data release",
+        data_release_ok,
+        f"{bundle_tag} ({'published' if data_release_ok else 'MISSING'})",
+    )
+    row(
+        "github app release",
+        apps_release_ok,
+        f"{apps_release_tag[:17]}... ({'published' if apps_release_ok else 'NOT PUBLISHED'})",
+    )
+    row(
+        "cloudflare edge",
+        edge_ver == expected_ver,
+        f"live={edge_ver or 'unreachable'} expected={expected_ver} dark_etag={edge_etag or 'n/a'}",
+    )
+    row(
+        "prod apps host",
+        prod_apps_ver == expected_ver,
+        f"live={prod_apps_ver or 'unreachable'} expected={expected_ver}",
+    )
+    row(
+        "local docker (:8081)",
+        True if local_ver == expected_ver else None,
+        f"live={local_ver or 'stopped'} expected={expected_ver}",
+    )
+    sim_fresh = bool(sim_mtime and sim_mtime >= ios_commit_ts)
+    dev_fresh = bool(dev_mtime and dev_mtime >= ios_commit_ts)
+    row(
+        "ios simulator build",
+        True if sim_fresh else None,
+        f"built={format_ts(sim_mtime)} latest_ios_commit={g['ios_commit_sha']} ({format_ts(ios_commit_ts)})",
+    )
+    row(
+        "ios device build",
+        True if dev_fresh else None,
+        f"built={format_ts(dev_mtime)} latest_ios_commit={g['ios_commit_sha']} ({format_ts(ios_commit_ts)})",
+    )
+
+    if strict and problems:
+        print("\nOut-of-sync production items:")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    return 0
+
+
+def wait_for_workflow_run(workflow_file: str, head_sha: str, *, dispatched_after: float, timeout_s: int = 1800) -> int:
+    """Locate the workflow run matching head_sha created after dispatch and watch it to completion."""
+    deadline = time.time() + 120
+    run_id: int | None = None
+    while time.time() < deadline:
+        res = run_capture(
+            [
+                "gh",
+                "run",
+                "list",
+                "--repo",
+                REPO_SLUG,
+                "--workflow",
+                workflow_file,
+                "--limit",
+                "10",
+                "--json",
+                "databaseId,headSha,createdAt,status,conclusion",
+            ],
+            check=True,
+        )
+        runs = json.loads(res.stdout or "[]")
+        for r in runs:
+            created = datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00")).timestamp()
+            if r.get("headSha") == head_sha and created >= dispatched_after - 15:
+                run_id = int(r["databaseId"])
+                break
+        if run_id is not None:
+            break
+        time.sleep(3)
+
+    if run_id is None:
+        sys.exit(f"Error: could not find newly dispatched {workflow_file} run for {head_sha}")
+
+    print(f"Watching {workflow_file} run {run_id}...", flush=True)
+    subprocess.run(
+        ["gh", "run", "watch", str(run_id), "--repo", REPO_SLUG, "--exit-status"],
+        cwd=REPO_ROOT,
+        check=True,
+        timeout=timeout_s,
+    )
+    return run_id
+
+
+def wait_for_ci_checks(head_sha: str) -> None:
+    """Wait until required checks on HEAD succeed (so release.yml passes exact-source checks)."""
+    print(f"Checking CI status on {head_sha[:7]}...", flush=True)
+    deadline = time.time() + 1200
+    while time.time() < deadline:
+        res = run_capture(
+            [
+                "gh",
+                "run",
+                "list",
+                "--repo",
+                REPO_SLUG,
+                "--commit",
+                head_sha,
+                "--json",
+                "databaseId,workflowName,status,conclusion",
+            ],
+            check=True,
+        )
+        runs = json.loads(res.stdout or "[]")
+        required = {
+            "Application checks": None,
+            "Service access policy": None,
+        }
+        for r in runs:
+            wf = r.get("workflowName")
+            if wf in required and required[wf] is None:
+                required[wf] = r
+
+        missing = [k for k, v in required.items() if v is None]
+        if missing:
+            print(f"Waiting for CI workflows to register: {', '.join(missing)}...", flush=True)
+            time.sleep(5)
+            continue
+
+        failed = [
+            f"{k} ({v.get('conclusion')})"
+            for k, v in required.items()
+            if v.get("status") == "completed" and v.get("conclusion") != "success"
+        ]
+        if failed:
+            sys.exit(f"Error: required CI checks failed on {head_sha[:7]}: {', '.join(failed)}")
+
+        pending = [k for k, v in required.items() if v.get("status") != "completed"]
+        if not pending:
+            print(f"CI checks green on {head_sha[:7]}.", flush=True)
+            return
+
+        print(f"Waiting for CI checks to finish: {', '.join(pending)}...", flush=True)
+        time.sleep(10)
+
+    sys.exit(f"Error: timed out waiting for CI checks on {head_sha[:7]}")
+
+
+def deploy_local_docker(*, dry_run: bool = False) -> None:
+    run_stream(
+        [
+            "docker",
+            "compose",
+            "-f",
+            "docker-compose.yml",
+            "-f",
+            "docker-compose.dev.yml",
+            "up",
+            "-d",
+            "--build",
+            "--force-recreate",
+            "colorado-bike-map-backend",
+            "colorado-bike-map-frontend",
+        ],
+        dry_run=dry_run,
+    )
+    if dry_run:
+        return
+    print("Waiting for local backend health (http://localhost:8081/api/health)...", flush=True)
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        status, _, _ = http_get_json(f"{LOCAL_ORIGIN}/api/health", timeout=4.0)
+        if status == 200:
+            print("Local Docker stack healthy.", flush=True)
+            return
+        time.sleep(2)
+    sys.exit("Error: local Docker backend did not become healthy within 180s.")
+
+
+def build_and_launch_ios_simulator(simulator: str = DEFAULT_SIMULATOR, *, dry_run: bool = False) -> None:
+    run_stream(
+        [
+            "xcodebuild",
+            "-project",
+            str(IOS_PROJECT),
+            "-scheme",
+            IOS_SCHEME,
+            "-configuration",
+            "Debug",
+            "-destination",
+            f"platform=iOS Simulator,name={simulator}",
+            "SDK_STAT_CACHE_ENABLE=NO",
+            "build",
+        ],
+        dry_run=dry_run,
+    )
+    if dry_run:
+        return
+
+    # Locate built .app bundle from build settings
+    settings = run_capture(
+        [
+            "xcodebuild",
+            "-project",
+            str(IOS_PROJECT),
+            "-scheme",
+            IOS_SCHEME,
+            "-configuration",
+            "Debug",
+            "-destination",
+            f"platform=iOS Simulator,name={simulator}",
+            "-showBuildSettings",
+        ],
+        check=True,
+    ).stdout
+    target_dir = ""
+    wrapper_name = "ColoradoBikeMap.app"
+    bundle_id = ""
+    for line in settings.splitlines():
+        s = line.strip()
+        if s.startswith("TARGET_BUILD_DIR = "):
+            target_dir = s.split(" = ", 1)[1].strip()
+        elif s.startswith("WRAPPER_NAME = "):
+            wrapper_name = s.split(" = ", 1)[1].strip()
+        elif s.startswith("PRODUCT_BUNDLE_IDENTIFIER = "):
+            bundle_id = s.split(" = ", 1)[1].strip()
+
+    app_path = Path(target_dir) / wrapper_name
+    if not app_path.exists():
+        sys.exit(f"Error: built iOS app not found at {app_path}")
+
+    # Boot simulator if not already booted, install, and relaunch
+    run_capture(["xcrun", "simctl", "boot", simulator])
+    run_stream(["xcrun", "simctl", "install", simulator, str(app_path)])
+    if bundle_id:
+        run_capture(["xcrun", "simctl", "terminate", simulator, bundle_id])
+        run_stream(["xcrun", "simctl", "launch", simulator, bundle_id])
+    print(f"Installed & launched {wrapper_name} on {simulator} Simulator.", flush=True)
+
+
+def verify_live_production(expected_ver: str, *, check_apps: bool = True, check_edge: bool = True) -> None:
+    print(f"\nVerifying live production endpoints for {expected_ver}...", flush=True)
+    if check_edge:
+        status, _, health = http_get_json(f"{PROD_ORIGIN}/edge-health")
+        if status != 200 or (health or {}).get("active_version") != expected_ver:
+            sys.exit(f"Edge verification failed: /edge-health returned status={status} body={health}")
+        for theme in ("dark", "daylight"):
+            st, hdrs, style = http_get_json(f"{PROD_ORIGIN}/map-styles/{theme}.json")
+            src_url = ((style or {}).get("sources") or {}).get("bike-routes", {}).get("url", "")
+            if st != 200 or expected_ver not in src_url:
+                sys.exit(f"Edge style verification failed for {theme}: status={st} source={src_url}")
+            print(f"  [OK] /map-styles/{theme}.json -> {expected_ver} (etag={hdrs.get('etag')})")
+        tj_status, tj_hdrs, _ = http_get_json(f"{PROD_ORIGIN}/tiles/{expected_ver}/bike-routes/tilejson.json")
+        if tj_status != 200:
+            sys.exit(f"Edge TileJSON verification failed: HTTP {tj_status}")
+        print(f"  [OK] /tiles/{expected_ver}/bike-routes/tilejson.json (edge={tj_hdrs.get('x-bike-edge')})")
+
+    if check_apps:
+        cfg_status, _, cfg = http_get_json(f"{PROD_ORIGIN}/api/config")
+        live_apps_ver = ((cfg or {}).get("tile_versions") or {}).get("bike_routes")
+        if cfg_status != 200 or live_apps_ver != expected_ver:
+            sys.exit(f"Apps host verification failed: /api/config status={cfg_status} tile_version={live_apps_ver}")
+        print(f"  [OK] /api/config -> tile_versions.bike_routes={live_apps_ver}")
+
+
+def deploy_cloudflare_edge_from_head(head_sha: str, expected_sha: str, *, dry_run: bool = False) -> None:
+    """Deploy Cloudflare R2 + Worker from a clean temporary worktree of head_sha.
+
+    Guarantees production Edge matches the exact committed & pushed origin/main SHA
+    even if other local files (or local bike-routes.pmtiles) have in-progress edits.
+    """
+    if dry_run:
+        print(f"$ [clean worktree @ {head_sha[:7]}] python3 cloudflare/deploy.py --apply", flush=True)
+        return
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="cbm-ship-edge-"))
+    worktree_dir = tmp_dir / "repo"
+    try:
+        run_stream(["git", "worktree", "add", "--detach", str(worktree_dir), head_sha])
+        run_stream([sys.executable, str(worktree_dir / "cloudflare" / "build_styles.py"), "--check"], cwd=worktree_dir)
+        run_stream(["node", "--test", str(worktree_dir / "cloudflare" / "test_worker.mjs")], cwd=worktree_dir)
+
+        pmtiles_arg: Path | None = None
+        if LOCAL_PMTILES_PATH.exists() and sha256_file(LOCAL_PMTILES_PATH) == expected_sha:
+            pmtiles_arg = LOCAL_PMTILES_PATH
+        else:
+            print(
+                f"Local bike-routes.pmtiles differs from {head_sha[:7]} manifest; "
+                "fetching SHA-256 verified data bundle into clean worktree...",
+                flush=True,
+            )
+            run_stream(
+                [
+                    sys.executable,
+                    str(worktree_dir / "tools" / "data_bundle.py"),
+                    "fetch",
+                    "--manifest",
+                    str(worktree_dir / "backend" / "data_bundle.json"),
+                    "--dest",
+                    str(worktree_dir / "backend"),
+                ],
+                cwd=worktree_dir,
+            )
+            pmtiles_arg = worktree_dir / "backend" / "bike-routes.pmtiles"
+
+        run_stream(
+            [
+                sys.executable,
+                str(worktree_dir / "cloudflare" / "deploy.py"),
+                "--apply",
+                "--pmtiles",
+                str(pmtiles_arg),
+            ],
+            cwd=worktree_dir,
+        )
+    finally:
+        run_capture(["git", "worktree", "remove", "--force", str(worktree_dir)])
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def cmd_deploy(args: argparse.Namespace) -> int:
+    g = git_info()
+    if g["branch"] != "main":
+        sys.exit(f"Error: switch to branch 'main' before shipping (currently on '{g['branch']}').")
+    if not g["pushed"]:
+        sys.exit(
+            f"Error: local HEAD ({g['head_short']}) does not match origin/main ({str(g['origin_main'])[:7]}). "
+            "Commit and push to origin/main first."
+        )
+    if g["dirty_files"] and not args.allow_dirty:
+        print("Warning: working tree has uncommitted changes (use --allow-dirty to proceed anyway):")
+        for line in g["dirty_files"]:
+            print(f"  {line}")
+        return 1
+
+    bundle_tag, expected_sha, expected_ver = expected_tile_info()
+    print(f"Shipping commit {g['head_short']} (bundle={bundle_tag}, tiles={expected_ver})", flush=True)
+
+    if not args.skip_edge:
+        deploy_cloudflare_edge_from_head(str(g["head"]), expected_sha, dry_run=args.dry_run)
+    else:
+        run_stream([sys.executable, str(REPO_ROOT / "cloudflare" / "build_styles.py"), "--check"], dry_run=args.dry_run)
+        run_stream(["node", "--test", str(REPO_ROOT / "cloudflare" / "test_worker.mjs")], dry_run=args.dry_run)
+
+    if not args.skip_apps:
+        if not args.dry_run:
+            wait_for_ci_checks(str(g["head"]))
+        apps_tag = f"apps-{g['head']}"
+        if github_release_exists(apps_tag):
+            print(f"Release {apps_tag} already exists; skipping release.yml.", flush=True)
+        else:
+            t0 = time.time()
+            run_stream(
+                ["gh", "workflow", "run", "release.yml", "--repo", REPO_SLUG, "--ref", "main"],
+                dry_run=args.dry_run,
+            )
+            if not args.dry_run:
+                wait_for_workflow_run("release.yml", str(g["head"]), dispatched_after=t0)
+
+        t1 = time.time()
+        run_stream(
+            [
+                "gh",
+                "workflow",
+                "run",
+                "deploy-apps.yml",
+                "--repo",
+                REPO_SLUG,
+                "--ref",
+                "main",
+                "-f",
+                f"release={g['head']}",
+                "-f",
+                "action=deploy",
+            ],
+            dry_run=args.dry_run,
+        )
+        if not args.dry_run:
+            wait_for_workflow_run("deploy-apps.yml", str(g["head"]), dispatched_after=t1)
+
+    if args.local:
+        deploy_local_docker(dry_run=args.dry_run)
+
+    if args.sim:
+        build_and_launch_ios_simulator(args.simulator, dry_run=args.dry_run)
+
+    if not args.dry_run:
+        verify_live_production(
+            expected_ver,
+            check_apps=not args.skip_apps,
+            check_edge=not args.skip_edge,
+        )
+        print()
+        print_status(strict=False)
+        dev_mtime = latest_ios_build_mtime("iphoneos")
+        if not dev_mtime or dev_mtime < int(g["ios_commit_ts"]):
+            print(
+                "\nNext step for physical iPhone: open Xcode and Run (⌘R) once to install the latest iOS build "
+                "(future tile/style deploys will refresh automatically on app launch)."
+            )
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Repeatable Colorado Bike Map release & verification CLI.")
+    sub = parser.add_subparsers(dest="command")
+
+    p_status = sub.add_parser("status", help="Show drift across git, tiles, Cloudflare Edge, prod host, local, and iOS.")
+    p_status.add_argument("--strict", action="store_true", help="Exit non-zero if any production target is out of sync.")
+
+    p_deploy = sub.add_parser("deploy", help="Ship pushed main to Cloudflare Edge + lockdev-apps and verify live.")
+    p_deploy.add_argument("--skip-apps", action="store_true", help="Skip release.yml and deploy-apps.yml.")
+    p_deploy.add_argument("--skip-edge", action="store_true", help="Skip Cloudflare R2 + Worker deployment.")
+    p_deploy.add_argument("--local", action="store_true", help="Also rebuild local Docker backend & frontend.")
+    p_deploy.add_argument("--sim", action="store_true", help="Also build, install, and launch on iOS Simulator.")
+    p_deploy.add_argument("--simulator", default=DEFAULT_SIMULATOR, help=f"Simulator name (default: {DEFAULT_SIMULATOR}).")
+    p_deploy.add_argument("--allow-dirty", action="store_true", help="Allow unrelated uncommitted local files.")
+    p_deploy.add_argument("--dry-run", action="store_true", help="Print commands without executing them.")
+
+    p_sim = sub.add_parser("ios-sim", help="Build, install, and launch ColoradoBikeMap on iOS Simulator.")
+    p_sim.add_argument("--simulator", default=DEFAULT_SIMULATOR, help=f"Simulator name (default: {DEFAULT_SIMULATOR}).")
+    p_sim.add_argument("--dry-run", action="store_true", help="Print commands without executing them.")
+
+    args = parser.parse_args()
+    cmd = args.command or "status"
+    if cmd == "status":
+        return print_status(strict=getattr(args, "strict", False))
+    if cmd == "deploy":
+        return cmd_deploy(args)
+    if cmd == "ios-sim":
+        build_and_launch_ios_simulator(args.simulator, dry_run=args.dry_run)
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

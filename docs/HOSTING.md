@@ -257,9 +257,12 @@ flowchart LR
 - **Version lockstep:** `python3 cloudflare/build_styles.py --check` enforces parity between
   `backend/map_styles/*.json`, `cloudflare/src/styles.generated.js`, and the `br-<sha10>`
   version in `backend/data_bundle.json`.
-- **Deployment & instant rollback:** Run `python3 cloudflare/deploy.py --apply` (or the
-  `Deploy Colorado Bike Map Cloudflare Edge` GitHub Actions workflow) to publish R2 tiles and
-  the Worker, and `lockdev-infra/cloudflare/sync-rules.py --with-bike-routes --apply` (or
-  `tofu apply` in `lockdev-infra/cloudflare/`) to reconcile edge cache rules and Worker routes.
+- **Deployment & instant rollback:** Run `python3 tools/ship.py status` to inspect sync across
+  git, data bundle, Cloudflare Edge, `lockdev-apps`, local Docker, and iOS builds. Run
+  `python3 tools/ship.py deploy` (or `python3 cloudflare/deploy.py --apply` for Edge-only; works
+  with `CLOUDFLARE_API_TOKEN` in CI or local Wrangler OAuth) to publish R2 tiles, the Worker, and
+  the signed `lockdev-apps` release in lockstep, and verify all live endpoints. Run
+  `lockdev-infra/cloudflare/sync-rules.py --with-bike-routes --apply` (or `tofu apply` in
+  `lockdev-infra/cloudflare/`) only when changing edge cache rules or Worker routes.
   Removing the `bike.lockdev.com/*` Worker route immediately falls back to the VM 110 origin
   with zero downtime.
