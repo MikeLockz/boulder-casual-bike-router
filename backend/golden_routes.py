@@ -83,6 +83,64 @@ GOLDEN_LAYER_INSPECTIONS = [
             "loop overlays alongside Boulder Creek Path and Boulder's centerline bike lanes."
         ),
     },
+    {
+        "id": "broomfield_community_ditch_labels",
+        "name": "Broomfield — Unified Basemap & Dual-Name Trail Labels (Snowy Owl Dr & Aspen St)",
+        "group": "broomfield",
+        "render_source": "pmtiles",
+        "center": [39.94045, -105.06275],
+        "zoom": 16.3,
+        "bbox": [39.9384, -105.0644, 39.9428, -105.0612],
+        "min_paths_polylines": 3,
+        "require_featured_routes": ["broomfield_trail"],
+        "compare_variants": [
+            {
+                "id": "legacy_before",
+                "label": "Previous Style (Before)",
+                "badge": "BEFORE",
+                "summary": "Old neon-cyan bold bike labels vs dim uppercase basemap roads and duplicate COMMUNITY DITCH TRAIL.",
+            },
+            {
+                "id": "baseline",
+                "label": "Live Style (Unified Bold — Active)",
+                "badge": "LIVE",
+                "summary": "Canonical style: unified Title Case basemap & bike typography with 1.9px halo, subtle bold signature trails, and merged dual names.",
+            },
+        ],
+        "description": (
+            "Side-by-side live PMTiles comparison at Snowy Owl Dr & Aspen St comparing merged dual trail "
+            "names (Broomfield Trail / Community Ditch Trail) and unified basemap/bike label typography."
+        ),
+    },
+    {
+        "id": "broomfield_centerline_road_labels",
+        "name": "Broomfield — W 136th Ave & Aspen St (Unified Labels Over Bike-Lane Centerlines)",
+        "group": "broomfield",
+        "render_source": "pmtiles",
+        "center": [39.94326, -105.06255],
+        "zoom": 16.2,
+        "bbox": [39.9415, -105.0650, 39.9450, -105.0600],
+        "min_paths_polylines": 4,
+        "require_featured_routes": ["broomfield_trail"],
+        "compare_variants": [
+            {
+                "id": "legacy_before",
+                "label": "Previous Style (Before)",
+                "badge": "BEFORE",
+                "summary": "Old dim uppercase WEST 136TH AVENUE disappears into the blue bike-lane centerline.",
+            },
+            {
+                "id": "baseline",
+                "label": "Live Style (Unified Bold — Active)",
+                "badge": "LIVE",
+                "summary": "Canonical style: crisp Title Case road & trail labels with 1.9px knockout halo cut cleanly across bike-lane centerlines.",
+            },
+        ],
+        "description": (
+            "Side-by-side live PMTiles comparison at W 136th Ave & Aspen St verifying unified road and "
+            "bike-route label contrast directly over bike-lane centerlines."
+        ),
+    },
 ]
 
 GOLDEN_ROUTE_SCENARIOS = [
@@ -632,6 +690,8 @@ def evaluate_layer_inspection(spec, bike_routes_geojson):
             if req_feat not in featured_found:
                 errs.append(f"missing featured route '{req_feat}'")
 
+    raw_zoom = spec.get("zoom", 17)
+    zoom_val = int(raw_zoom) if float(raw_zoom).is_integer() else float(raw_zoom)
     return {
         "id": spec["id"],
         "name": spec["name"],
@@ -639,8 +699,9 @@ def evaluate_layer_inspection(spec, bike_routes_geojson):
         "render_source": spec.get("render_source", "geojson"),
         "description": spec.get("description", ""),
         "center": list(spec["center"]),
-        "zoom": int(spec.get("zoom", 17)),
+        "zoom": zoom_val,
         "bbox": [south, west, north, east],
+        "compare_variants": list(spec.get("compare_variants") or []),
         "status": "PASS" if not errs else "FAIL",
         "errors": errs,
         "counts": counts,

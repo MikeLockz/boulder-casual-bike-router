@@ -156,7 +156,7 @@ async function handleMapStyle(request, env, ctx, theme) {
   const origin = resolvePublicOrigin(request, env);
   const activeVersion = (await resolveActiveTileVersion(env)) || "unavailable";
   const basemapUrl = (env?.BASEMAP_TILEJSON_URL || "").trim() || DEFAULT_BASEMAP_TILEJSON_URL;
-  const bikeRoutesTileJsonUrl = `${origin}/tiles/${activeVersion}/bike-routes/tilejson.json`;
+  const bikeRoutesTileJsonUrl = `${origin}/tiles/${activeVersion}/bike-routes/tilejson.json?fmt=mvt`;
 
   const style = structuredClone(template);
   if (style.sources?.openmaptiles) {
@@ -225,7 +225,7 @@ async function handleTileJson(request, env, ctx, version) {
       "Official Front Range multi-use paths, protected bike lanes, bike lanes, and designated bike routes",
     version,
     scheme: "xyz",
-    tiles: [`${origin}/tiles/${version}/bike-routes/{z}/{x}/{y}.pbf`],
+    tiles: [`${origin}/tiles/${version}/bike-routes/{z}/{x}/{y}.pbf?fmt=mvt`],
     minzoom: header.minZoom,
     maxzoom: header.maxZoom,
     bounds: [header.minLon, header.minLat, header.maxLon, header.maxLat],
@@ -306,7 +306,11 @@ async function handleVectorTile(request, env, ctx, version, zStr, xStr, yStr) {
     });
   }
 
-  const tileBytes = await archive.getTileGzipped(z, x, y);
+  // Serve uncompressed MVT bytes and let Cloudflare Edge negotiate wire compression
+  // (gzip/br) automatically. Returning pre-gzipped bytes with manual Content-Encoding
+  // in Workers without encodeBody:"manual" causes workerd/CDN to strip Content-Encoding
+  // while leaving gzip bytes in the body, breaking MapLibre protobuf decoding.
+  const tileBytes = await archive.getTileUncompressed(z, x, y);
   let resp;
   if (!tileBytes) {
     resp = new Response(null, { status: 204, headers: baseHeaders });
@@ -316,7 +320,6 @@ async function handleVectorTile(request, env, ctx, version, zStr, xStr, yStr) {
       headers: {
         ...baseHeaders,
         "Content-Type": MVT_CONTENT_TYPE,
-        "Content-Encoding": "gzip",
         "Content-Length": String(tileBytes.byteLength),
       },
     });
@@ -326,7 +329,6 @@ async function handleVectorTile(request, env, ctx, version, zStr, xStr, yStr) {
       headers: {
         ...baseHeaders,
         "Content-Type": MVT_CONTENT_TYPE,
-        "Content-Encoding": "gzip",
       },
     });
   }

@@ -570,7 +570,11 @@ struct SettingsTabView: View {
                 HStack(spacing: 8) {
                     if offlineMapManager.status == .downloaded {
                         Button {
-                            offlineMapManager.updatePack(styleURL: viewModel.mapStyleURL, theme: viewModel.mapTheme)
+                            offlineMapManager.updatePack(
+                                styleURL: viewModel.mapStyleURL,
+                                theme: viewModel.mapTheme,
+                                styleRevision: viewModel.mapStyleRevision
+                            )
                         } label: {
                             Label("Update", systemImage: "arrow.clockwise")
                                 .font(.system(size: 13, weight: .bold))
@@ -600,7 +604,11 @@ struct SettingsTabView: View {
                         .tint(.errorRose)
                     } else {
                         Button {
-                            offlineMapManager.downloadPack(styleURL: viewModel.mapStyleURL, theme: viewModel.mapTheme)
+                            offlineMapManager.downloadPack(
+                                styleURL: viewModel.mapStyleURL,
+                                theme: viewModel.mapTheme,
+                                styleRevision: viewModel.mapStyleRevision
+                            )
                         } label: {
                             Label("Download (\(viewModel.mapTheme.displayName))", systemImage: "arrow.down.to.line")
                                 .font(.system(size: 13, weight: .bold))
@@ -610,6 +618,27 @@ struct SettingsTabView: View {
                         .tint(.primaryMint)
                     }
                 }
+
+                Button {
+                    Task {
+                        await viewModel.refreshMapStyleRevisionIfNeeded(forceReload: true)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if viewModel.isRefreshingMapCache {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                        }
+                        Text(viewModel.isRefreshingMapCache ? "Refreshing Map Styles..." : "Refresh Map Styles & Cache")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(.onSurfaceVariant)
+                .disabled(viewModel.isRefreshingMapCache)
             }
             .padding(16)
         }
@@ -622,6 +651,9 @@ struct SettingsTabView: View {
         switch offlineMapManager.status {
         case .downloaded:
             let themeLabel = offlineMapManager.downloadedThemeId.flatMap(MapTheme.init(rawValue:))?.displayName ?? viewModel.mapTheme.displayName
+            if offlineMapManager.hasUpdateAvailable(liveStyleRevision: viewModel.mapStyleRevision) {
+                return "New map styles or bike tiles available (\(themeLabel)) — tap Update."
+            }
             return "Ready offline (\(themeLabel), z8–z14)."
         case .downloading:
             return "Saving vector tiles for Boulder & Broomfield (z8–z14)..."

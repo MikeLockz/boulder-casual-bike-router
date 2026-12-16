@@ -347,20 +347,57 @@ class MapTilesEndpointTests(unittest.TestCase):
                     self.assertIsInstance(layer["paint"]["line-width"], list)
                     self.assertEqual(layer["paint"]["line-width"][0], "interpolate")
 
-            # Verify bike layers are above roads and below street/place labels
+            # Verify bike line layers are above roads and below street/place labels,
+            # while bike symbol labels sit above road names (for collision priority) and below place labels.
             road_idx = max(
                 i
                 for i, l in enumerate(layers)
                 if l.get("source-layer") == "transportation" and l.get("type") == "line"
             )
-            label_idx = min(
+            street_label_indices = [
                 i
                 for i, l in enumerate(layers)
-                if l.get("source-layer") in ("transportation_name", "place")
+                if l.get("source-layer") == "transportation_name"
                 and l.get("type") == "symbol"
+            ]
+            road_name_indices = [
+                i
+                for i in street_label_indices
+                if "shield" not in str(layers[i].get("id") or "")
+            ]
+            place_label_indices = [
+                i
+                for i, l in enumerate(layers)
+                if l.get("source-layer") == "place"
+                and l.get("type") == "symbol"
+            ]
+            bike_line_indices = [i for i in bike_indices if layers[i].get("type") == "line"]
+            bike_label_indices = [i for i in bike_indices if layers[i].get("type") == "symbol"]
+
+            self.assertGreater(min(bike_line_indices), road_idx)
+            self.assertLess(max(bike_line_indices), min(street_label_indices))
+            self.assertGreater(min(bike_label_indices), max(road_name_indices))
+            self.assertLess(max(bike_label_indices), min(place_label_indices))
+            self.assertGreater(
+                layer_ids.index("bike-routes-featured-labels"),
+                layer_ids.index("bike-routes-labels"),
             )
-            self.assertGreater(min(bike_indices), road_idx)
-            self.assertLess(max(bike_indices), label_idx)
+
+            # Verify basemap path labels are suppressed and road/trail labels share unified halos
+            if theme == "dark":
+                road_name = layers[layer_ids.index("highway_name_other")]
+                self.assertIn(["!=", ["get", "class"], "path"], road_name.get("filter") or [])
+                self.assertNotIn("text-transform", road_name.get("layout") or {})
+                self.assertEqual(road_name["paint"]["text-halo-width"], 1.9)
+            else:
+                path_name = layers[layer_ids.index("highway-name-path")]
+                self.assertEqual((path_name.get("layout") or {}).get("visibility"), "none")
+                minor_name = layers[layer_ids.index("highway-name-minor")]
+                self.assertEqual(minor_name["paint"]["text-halo-width"], 1.9)
+
+            featured_lbl = layers[layer_ids.index("bike-routes-featured-labels")]
+            self.assertEqual(featured_lbl["layout"]["text-font"], ["Noto Sans Bold"])
+            self.assertEqual(featured_lbl["paint"]["text-halo-width"], 1.9)
 
         # Unknown theme -> 404
         resp_404 = self.client.get("/map-styles/satellite.json")
@@ -469,6 +506,32 @@ class MapTilesEndpointTests(unittest.TestCase):
         )
         self.assertEqual(data["tile_versions"]["bike_routes"], self.version)
         self.assertTrue(data["tile_versions"]["bike_routes_available"])
+
+    def test_merge_bike_route_labels(self):
+        self.assertEqual(
+            router._merge_bike_route_labels("Broomfield Trail", "Community Ditch Trail"),
+            "Broomfield Trail / Community Ditch Trail",
+        )
+        self.assertEqual(
+            router._merge_bike_route_labels("Foothills Pkwy Path", "Foothills Parkway Multi-Use Path"),
+            "Foothills Pkwy Path",
+        )
+        self.assertEqual(
+            router._merge_bike_route_labels("Fourmile Creek Path", "Four Mile Creek Path"),
+            "Fourmile Creek Path",
+        )
+        self.assertEqual(
+            router._merge_bike_route_labels("EBCP - Multi-Use Path", "East Boulder Community Park path"),
+            "EBCP - Multi-Use Path",
+        )
+        self.assertEqual(
+            router._merge_bike_route_labels("Southeast Community Loop", "Country Vista Park"),
+            "Southeast Community Loop",
+        )
+        self.assertEqual(
+            router._merge_bike_route_labels("Civic Park Multi-Use Path", "Boulder Creek Path"),
+            "Boulder Creek Path / Civic Park Multi-Use Path",
+        )
 
 
 if __name__ == "__main__":

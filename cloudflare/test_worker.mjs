@@ -185,7 +185,7 @@ test("map styles, tilejson, vector tiles, health, and fail-closed paths", async 
     assert.equal(style.version, 8);
     assert.equal(
       style.sources["bike-routes"].url,
-      `https://bike.lockdev.com/tiles/${version}/bike-routes/tilejson.json`,
+      `https://bike.lockdev.com/tiles/${version}/bike-routes/tilejson.json?fmt=mvt`,
     );
     assert.equal(style.sources.openmaptiles.url, "https://tiles.openfreemap.org/planet");
 
@@ -213,7 +213,7 @@ test("map styles, tilejson, vector tiles, health, and fail-closed paths", async 
   assert.ok((tjResp.headers.get("Cache-Control") || "").includes("immutable"));
   const tj = await tjResp.json();
   assert.equal(tj.tilejson, "3.0.0");
-  assert.equal(tj.tiles[0], `https://bike.lockdev.com/tiles/${version}/bike-routes/{z}/{x}/{y}.pbf`);
+  assert.equal(tj.tiles[0], `https://bike.lockdev.com/tiles/${version}/bike-routes/{z}/{x}/{y}.pbf?fmt=mvt`);
 
   // Unknown tile version -> 404
   const badVer = await worker.fetch(
@@ -222,16 +222,18 @@ test("map styles, tilejson, vector tiles, health, and fail-closed paths", async 
   );
   assert.equal(badVer.status, 404);
 
-  // 3. Vector tile hit (200 gzipped MVT)
+  // 3. Vector tile hit (200 uncompressed MVT so Cloudflare Edge handles wire compression cleanly)
   const tileResp = await worker.fetch(
-    new Request(`https://bike.lockdev.com/tiles/${version}/bike-routes/12/850/1551.pbf`),
+    new Request(`https://bike.lockdev.com/tiles/${version}/bike-routes/12/850/1551.pbf?fmt=mvt`),
     env,
   );
   assert.equal(tileResp.status, 200);
   assert.equal(tileResp.headers.get("Content-Type"), "application/vnd.mapbox-vector-tile");
-  assert.equal(tileResp.headers.get("Content-Encoding"), "gzip");
+  assert.equal(tileResp.headers.get("Content-Encoding"), null);
   assert.ok((tileResp.headers.get("Cache-Control") || "").includes("immutable"));
-  assert.deepEqual(new Uint8Array(await tileResp.arrayBuffer()), tilePayload);
+  const decodedTile = new Uint8Array(await tileResp.arrayBuffer());
+  assert.notEqual(decodedTile[0], 0x1f);
+  assert.equal(new TextDecoder().decode(decodedTile), "synthetic-mvt-boulder-tile");
 
   // Vector tile 304 ETag match
   const tile304 = await worker.fetch(

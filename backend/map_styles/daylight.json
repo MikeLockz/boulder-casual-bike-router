@@ -3251,305 +3251,6 @@
       }
     },
     {
-      "id": "bike-routes-featured-labels",
-      "type": "symbol",
-      "source": "bike-routes",
-      "source-layer": "bike_routes",
-      "minzoom": 10,
-      "filter": [
-        "all",
-        [
-          "!=",
-          [
-            "coalesce",
-            [
-              "get",
-              "featured_route"
-            ],
-            ""
-          ],
-          ""
-        ],
-        [
-          "!=",
-          [
-            "coalesce",
-            [
-              "get",
-              "label_name"
-            ],
-            ""
-          ],
-          ""
-        ]
-      ],
-      "layout": {
-        "symbol-placement": "line",
-        "symbol-spacing": 300,
-        "text-field": [
-          "get",
-          "label_name"
-        ],
-        "text-font": [
-          "Noto Sans Bold"
-        ],
-        "text-size": [
-          "interpolate",
-          [
-            "linear"
-          ],
-          [
-            "zoom"
-          ],
-          10,
-          10.0,
-          13,
-          11.8,
-          16,
-          13.5
-        ],
-        "text-max-angle": 30,
-        "text-padding": 4,
-        "visibility": "visible"
-      },
-      "paint": {
-        "text-color": [
-          "match",
-          [
-            "coalesce",
-            [
-              "get",
-              "featured_tier"
-            ],
-            "signature"
-          ],
-          "loop",
-          "#b45309",
-          "#075985"
-        ],
-        "text-halo-color": "rgba(255, 255, 255, 0.92)",
-        "text-halo-width": 1.9
-      }
-    },
-    {
-      "id": "bike-routes-labels",
-      "type": "symbol",
-      "source": "bike-routes",
-      "source-layer": "bike_routes",
-      "minzoom": 12,
-      "filter": [
-        "all",
-        [
-          "==",
-          [
-            "coalesce",
-            [
-              "get",
-              "featured_route"
-            ],
-            ""
-          ],
-          ""
-        ],
-        [
-          "!=",
-          [
-            "coalesce",
-            [
-              "get",
-              "label_name"
-            ],
-            ""
-          ],
-          ""
-        ],
-        [
-          "any",
-          [
-            "==",
-            [
-              "get",
-              "route_category"
-            ],
-            "paths"
-          ],
-          [
-            "<=",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2
-          ]
-        ]
-      ],
-      "layout": {
-        "symbol-placement": "line",
-        "symbol-spacing": 280,
-        "text-field": [
-          "get",
-          "label_name"
-        ],
-        "text-font": [
-          "Noto Sans Regular"
-        ],
-        "text-size": [
-          "interpolate",
-          [
-            "linear"
-          ],
-          [
-            "zoom"
-          ],
-          12,
-          [
-            "match",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2,
-            10.5,
-            9.5
-          ],
-          14,
-          [
-            "match",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2,
-            11.5,
-            10.0
-          ],
-          17,
-          [
-            "match",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2,
-            13.0,
-            11.8
-          ]
-        ],
-        "text-max-angle": 30,
-        "text-padding": 4,
-        "visibility": "visible"
-      },
-      "paint": {
-        "text-color": [
-          "match",
-          [
-            "coalesce",
-            [
-              "get",
-              "bike_tier"
-            ],
-            4
-          ],
-          2,
-          "#0369a1",
-          "#0f172a"
-        ],
-        "text-opacity": [
-          "interpolate",
-          [
-            "linear"
-          ],
-          [
-            "zoom"
-          ],
-          12,
-          [
-            "match",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2,
-            0.9,
-            0.0
-          ],
-          13.5,
-          [
-            "match",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2,
-            0.95,
-            0.0
-          ],
-          14,
-          [
-            "match",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2,
-            0.98,
-            3,
-            0.88,
-            0.0
-          ],
-          15,
-          [
-            "match",
-            [
-              "coalesce",
-              [
-                "get",
-                "bike_tier"
-              ],
-              4
-            ],
-            2,
-            0.98,
-            3,
-            0.94,
-            4,
-            0.78,
-            0.0
-          ]
-        ],
-        "text-halo-color": "rgba(255, 255, 255, 0.92)",
-        "text-halo-width": 1.6
-      }
-    },
-    {
       "id": "waterway_line_label",
       "type": "symbol",
       "source": "openmaptiles",
@@ -3811,7 +3512,8 @@
           12,
           14,
           13
-        ]
+        ],
+        "visibility": "none"
       },
       "paint": {
         "text-color": "#1f2937",
@@ -3898,16 +3600,20 @@
           [
             "zoom"
           ],
-          13,
           12,
+          10.5,
           14,
-          13
-        ]
+          11.5,
+          17,
+          13.0
+        ],
+        "text-max-angle": 40
       },
       "paint": {
         "text-color": "#1f2937",
-        "text-halo-blur": 0.5,
-        "text-halo-width": 1
+        "text-halo-blur": 0.3,
+        "text-halo-width": 1.9,
+        "text-halo-color": "rgba(255, 255, 255, 0.96)"
       }
     },
     {
@@ -3975,16 +3681,256 @@
           [
             "zoom"
           ],
-          13,
           12,
+          10.5,
           14,
-          13
-        ]
+          11.5,
+          17,
+          13.0
+        ],
+        "text-max-angle": 40
       },
       "paint": {
         "text-color": "#1f2937",
-        "text-halo-blur": 0.5,
-        "text-halo-width": 1
+        "text-halo-blur": 0.3,
+        "text-halo-width": 1.9,
+        "text-halo-color": "rgba(255, 255, 255, 0.96)"
+      }
+    },
+    {
+      "id": "bike-routes-labels",
+      "type": "symbol",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "minzoom": 12,
+      "filter": [
+        "all",
+        [
+          "==",
+          [
+            "coalesce",
+            [
+              "get",
+              "featured_route"
+            ],
+            ""
+          ],
+          ""
+        ],
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "label_name"
+            ],
+            ""
+          ],
+          ""
+        ],
+        [
+          "any",
+          [
+            "==",
+            [
+              "get",
+              "route_category"
+            ],
+            "paths"
+          ],
+          [
+            "<=",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2
+          ]
+        ]
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 280,
+        "text-field": [
+          "get",
+          "label_name"
+        ],
+        "text-font": [
+          "Noto Sans Regular"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          10.5,
+          14,
+          11.5,
+          17,
+          13.0
+        ],
+        "text-max-angle": 45,
+        "text-padding": 4,
+        "visibility": "visible"
+      },
+      "paint": {
+        "text-color": "#1f2937",
+        "text-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.9,
+            0.0
+          ],
+          13.5,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.95,
+            0.0
+          ],
+          14,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.98,
+            3,
+            0.88,
+            0.0
+          ],
+          15,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.98,
+            3,
+            0.94,
+            4,
+            0.78,
+            0.0
+          ]
+        ],
+        "text-halo-color": "rgba(255, 255, 255, 0.96)",
+        "text-halo-width": 1.9,
+        "text-halo-blur": 0.35
+      }
+    },
+    {
+      "id": "bike-routes-featured-labels",
+      "type": "symbol",
+      "source": "bike-routes",
+      "source-layer": "bike_routes",
+      "minzoom": 10,
+      "filter": [
+        "all",
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "featured_route"
+            ],
+            ""
+          ],
+          ""
+        ],
+        [
+          "!=",
+          [
+            "coalesce",
+            [
+              "get",
+              "label_name"
+            ],
+            ""
+          ],
+          ""
+        ]
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 300,
+        "text-field": [
+          "get",
+          "label_name"
+        ],
+        "text-font": [
+          "Noto Sans Bold"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          10,
+          10.5,
+          14,
+          12.0,
+          17,
+          13.5
+        ],
+        "text-max-angle": 45,
+        "text-padding": 4,
+        "visibility": "visible"
+      },
+      "paint": {
+        "text-color": "#111827",
+        "text-halo-color": "rgba(255, 255, 255, 0.96)",
+        "text-halo-width": 1.9,
+        "text-halo-blur": 0.35
       }
     },
     {

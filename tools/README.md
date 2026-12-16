@@ -155,3 +155,36 @@ This directory contains a suite of CLI tools and test scripts used to build, ins
   # Target local Docker stack
   python3 tools/load_test.py --target local --steps 1,4,8 --duration 10
   ```
+
+---
+
+## 6. Release, Deployment & Drift Verification
+
+### [ship.py](ship.py)
+* **Purpose:** Single repeatable CLI to inspect drift across git, data bundle, Cloudflare Edge, `lockdev-apps`, local Docker, and iOS builds, and to ship pushed `main` to both Cloudflare Edge (from a clean detached worktree) and `lockdev-apps` with end-to-end live verification.
+* **Usage:**
+  ```bash
+  # Check sync/drift across every layer (add --strict to fail on prod drift)
+  python3 tools/ship.py status
+
+  # Ship pushed main -> Cloudflare Edge (R2 + Worker) + lockdev-apps (release.yml + deploy-apps.yml) + verify live
+  python3 tools/ship.py deploy
+
+  # Also refresh local Docker (:8081) and build/install/launch iPhone 17 Pro Simulator
+  python3 tools/ship.py deploy --local --sim
+
+  # Quick standalone build + install + launch on iPhone 17 Pro Simulator
+  python3 tools/ship.py ios-sim
+  ```
+* **Notes:** Uses `CLOUDFLARE_API_TOKEN` in CI or falls back automatically to local Wrangler OAuth (`cloudflare/deploy.py --apply`). iOS auto-refreshes live styles and tiles on launch/foreground via `HEAD /map-styles/{dark,daylight}.json` (`ETag`), so Xcode (`⌘R`) is only needed when Swift code under `ios/` changes.
+
+### [data_bundle.py](data_bundle.py)
+* **Purpose:** Packs, publishes, and fetches the SHA-256 verified Front Range OSM/GIS/elevation/PMTiles data bundle (`backend/data_bundle.json`) via GitHub Releases.
+* **Usage:**
+  ```bash
+  # Publish updated local backend datasets & bike-routes.pmtiles to a new GitHub Release
+  python3 tools/data_bundle.py publish --version 2026-12-16-v6 --manifest backend/data_bundle.json
+
+  # Fetch and verify the manifest's bundle into backend/
+  python3 tools/data_bundle.py fetch --manifest backend/data_bundle.json --dest backend
+  ```

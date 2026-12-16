@@ -296,6 +296,15 @@ export class R2PMTilesArchive {
     return this._metadata;
   }
 
+  async getTileUncompressed(z, x, y) {
+    const gzipped = await this.getTileGzipped(z, x, y);
+    if (!gzipped) return null;
+    if (gzipped.length >= 2 && gzipped[0] === 0x1f && gzipped[1] === 0x8b) {
+      return gunzipBytes(gzipped);
+    }
+    return gzipped;
+  }
+
   async getTileGzipped(z, x, y) {
     let tileId;
     try {

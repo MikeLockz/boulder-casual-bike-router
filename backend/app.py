@@ -2614,6 +2614,94 @@ def _format_bike_route_label(raw_name):
     return text
 
 
+_BIKE_LABEL_ABBREVS = {
+    "pkwy": "parkway",
+    "pkway": "parkway",
+    "av": "avenue",
+    "ave": "avenue",
+    "rd": "road",
+    "st": "street",
+    "blvd": "boulevard",
+    "dr": "drive",
+    "ln": "lane",
+    "hwy": "highway",
+    "os": "open space",
+}
+
+_BIKE_LABEL_GENERIC_CORE = {
+    "trail", "trails", "path", "paths", "bikeway", "bike", "greenway",
+    "multi", "use", "regional", "network", "link", "links", "loop",
+    "road", "avenue", "parkway", "street", "boulevard", "drive", "lane",
+    "north", "south", "east", "west", "n", "s", "e", "w", "the",
+    "access", "connector", "connection", "spur", "park", "open", "space",
+    "farm", "shore", "tributary", "canyon", "county", "city", "side", "main",
+}
+
+_BIKE_LABEL_TRAIL_HINT_RE = re.compile(
+    r"\b(trail|trails|path|paths|bikeway|greenway|way|loop|walk|corridor)\b",
+    re.IGNORECASE,
+)
+
+
+def _bike_label_clean_tokens(text):
+    norm = re.sub(r"['’]s\b|['’]", "", str(text or "").lower())
+    norm = re.sub(r"longmont[\s-]+to[\s-]+boulder", "lobo", norm)
+    norm = re.sub(r"[^a-z0-9\s]", " ", norm)
+    out = []
+    for tok in norm.split():
+        expanded = _BIKE_LABEL_ABBREVS.get(tok, tok)
+        out.extend(expanded.split())
+    return out
+
+
+def _bike_label_acronym(text):
+    toks = [
+        t for t in _bike_label_clean_tokens(text)
+        if t not in {"the", "of", "and", "multi", "use", "path", "trail"}
+    ]
+    return "".join(t[0] for t in toks if t)
+
+
+def _merge_bike_route_labels(primary_label, secondary_label, max_len=48):
+    """Combine a primary and secondary trail name when they represent distinct names for the same path."""
+    p = _format_bike_route_label(primary_label)
+    s = _format_bike_route_label(secondary_label)
+    if not p:
+        return s
+    if not s:
+        return p
+    if not _BIKE_LABEL_TRAIL_HINT_RE.search(s):
+        return p
+    if re.search(r"\b(os|open space|park)\s+path\b", s, re.IGNORECASE):
+        return p
+
+    pf = match_featured_bike_route(p)
+    sf = match_featured_bike_route(s)
+    if pf and sf and pf["slug"] == sf["slug"]:
+        return p
+
+    ct1 = [t for t in _bike_label_clean_tokens(p) if t not in _BIKE_LABEL_GENERIC_CORE]
+    ct2 = [t for t in _bike_label_clean_tokens(s) if t not in _BIKE_LABEL_GENERIC_CORE]
+    if not ct2:
+        return p
+    j1, j2 = "".join(ct1), "".join(ct2)
+    if not j2 or j1 == j2 or j2 in j1 or j1 in j2:
+        return p
+    set1, set2 = set(ct1), set(ct2)
+    if set1 <= set2 or set2 <= set1:
+        return p
+    if len(set1 & set2) / max(1, min(len(set1), len(set2))) >= 0.65:
+        return p
+    if j1 == _bike_label_acronym(s) or j2 == _bike_label_acronym(p):
+        return p
+
+    first, second = (s, p) if (sf and not pf) else (p, s)
+    combined = f"{first} / {second}"
+    if len(combined) > max_len:
+        return first
+    return combined
+
+
 _BIKE_ROUTE_FEATURED_EXCLUDED_TOKENS = (
     "network trail",
     "access",
@@ -2813,6 +2901,111 @@ class _OsmBikeRouteSpatialIndex:
                             best_key = cand_key
                             best = meta
         return best
+
+
+class _OsmNamedPathSpatialIndex:
+    """Grid spatial index over named OSM multi-use paths/cycleways with tangent alignment."""
+
+    _ALLOWED_HIGHWAYS = {"path", "cycleway", "footway", "bridleway"}
+
+    def __init__(self, osm_files, cell_size=0.001):
+        self.cell_size = float(cell_size)
+        self.segs = []
+        self.grid = {}
+        self._load(osm_files)
+
+    def _cell(self, lat, lon):
+        return (int(math.floor(lat / self.cell_size)), int(math.floor(lon / self.cell_size)))
+
+    def _load(self, osm_files):
+        for path in osm_files or ():
+            if not path or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except Exception as exc:
+                print(f"Skipping OSM named path index for {os.path.basename(path)}: {exc}")
+                continue
+            nodes = {}
+            for el in data.get("elements") or ():
+                if el.get("type") == "node" and "lat" in el and "lon" in el:
+                    nodes[el["id"]] = (float(el["lat"]), float(el["lon"]))
+            for el in data.get("elements") or ():
+                if el.get("type") != "way":
+                    continue
+                tags = el.get("tags") or {}
+                hw = str(tags.get("highway") or "").strip().lower()
+                if hw not in self._ALLOWED_HIGHWAYS:
+                    continue
+                if tags.get("footway") in {"crossing", "sidewalk"} or tags.get("crossing"):
+                    continue
+                label = _format_bike_route_label(tags.get("name"))
+                if not label:
+                    continue
+                nds = [nodes[nid] for nid in el.get("nodes") or () if nid in nodes]
+                for (lat1, lon1), (lat2, lon2) in zip(nds, nds[1:]):
+                    cos_lat = math.cos(math.radians((lat1 + lat2) * 0.5))
+                    dx = (lon2 - lon1) * 111320.0 * cos_lat
+                    dy = (lat2 - lat1) * 110540.0
+                    dist = math.hypot(dx, dy)
+                    if dist < 1e-3:
+                        continue
+                    tx, ty = dx / dist, dy / dist
+                    idx = len(self.segs)
+                    self.segs.append((lat1, lon1, lat2, lon2, tx, ty, label))
+                    c1 = self._cell(min(lat1, lat2), min(lon1, lon2))
+                    c2 = self._cell(max(lat1, lat2), max(lon1, lon2))
+                    if (c2[0] - c1[0]) > 25 or (c2[1] - c1[1]) > 25:
+                        continue
+                    for x in range(c1[0], c2[0] + 1):
+                        for y in range(c1[1], c2[1] + 1):
+                            self.grid.setdefault((x, y), []).append(idx)
+
+    def match_line(self, coords, max_dist_m=12.0, min_alignment=0.7):
+        """Return the dominant parallel OSM path name overlapping `coords` (lon, lat), or ''."""
+        if not self.segs or not coords or len(coords) < 2:
+            return ""
+        from calibration_index import _point_to_seg_m
+
+        n = len(coords)
+        step_idxs = sorted({0, n // 4, n // 2, (3 * n) // 4, max(0, n - 2)})
+        counts = {}
+        for i in step_idxs:
+            if i + 1 >= n:
+                continue
+            lon1, lat1 = float(coords[i][0]), float(coords[i][1])
+            lon2, lat2 = float(coords[i + 1][0]), float(coords[i + 1][1])
+            mlon, mlat = 0.5 * (lon1 + lon2), 0.5 * (lat1 + lat2)
+            cos_lat = math.cos(math.radians(mlat))
+            dx = (lon2 - lon1) * 111320.0 * cos_lat
+            dy = (lat2 - lat1) * 110540.0
+            mag = math.hypot(dx, dy)
+            if mag < 1e-3:
+                continue
+            tx, ty = dx / mag, dy / mag
+            cx, cy = self._cell(mlat, mlon)
+            seen = set()
+            best_lbl = ""
+            best_d = float(max_dist_m)
+            for dcx in (-1, 0, 1):
+                for dcy in (-1, 0, 1):
+                    for idx in self.grid.get((cx + dcx, cy + dcy), ()):
+                        if idx in seen:
+                            continue
+                        seen.add(idx)
+                        slat1, slon1, slat2, slon2, stx, sty, slbl = self.segs[idx]
+                        if abs(tx * stx + ty * sty) < min_alignment:
+                            continue
+                        d = _point_to_seg_m(mlat, mlon, slat1, slon1, slat2, slon2)
+                        if d <= best_d:
+                            best_d = d
+                            best_lbl = slbl
+            if best_lbl:
+                counts[best_lbl] = counts.get(best_lbl, 0) + 1
+        if not counts:
+            return ""
+        return max(counts.items(), key=lambda kv: kv[1])[0]
 
 
 def _bike_polyline_length_m(coords):
@@ -3693,6 +3886,7 @@ def build_bike_routes_geojson(
 
     osm_route_files = iter_configured_source_files(config, "osm_cache_file", "osm_cache_files")
     osm_route_index = _OsmBikeRouteSpatialIndex(osm_route_files)
+    osm_named_path_index = _OsmNamedPathSpatialIndex(osm_route_files)
     verify_signature_spines = bool(osm_route_index.segs) and (
         cal_index is not None and bool(getattr(cal_index, "_corridor_segs", None))
     )
@@ -3739,6 +3933,14 @@ def build_bike_routes_geojson(
                     item["label_name"] = fallback_lbl
                     if str(item.get("name") or "").lower().startswith("unnamed"):
                         item["name"] = fallback_lbl
+            if item["category"] == "paths" and osm_named_path_index.segs:
+                osm_path_name = osm_named_path_index.match_line(item["line"])
+                if osm_path_name:
+                    merged_lbl = _merge_bike_route_labels(item.get("label_name", ""), osm_path_name)
+                    if merged_lbl:
+                        item["label_name"] = merged_lbl
+                        if str(item.get("name") or "").lower().startswith("unnamed"):
+                            item["name"] = merged_lbl
 
         # Demote unverified neighborhood spurs/park branches that merely share a signature trail's
         # creek/subdivision name (e.g. Superior HOA paths) when real ATC + OSM relation indices exist.

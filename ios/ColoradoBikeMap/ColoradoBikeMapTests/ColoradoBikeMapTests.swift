@@ -198,6 +198,12 @@ struct ColoradoBikeMapTests {
         apiService.setBaseURL("https://bike.lockdev.com")
         #expect(apiService.mapStyleURL(for: .dark).absoluteString == "https://bike.lockdev.com/map-styles/dark.json")
         #expect(apiService.mapStyleURL(for: .daylight).absoluteString == "https://bike.lockdev.com/map-styles/daylight.json")
+        #expect(
+            apiService.mapStyleURL(for: .dark, revision: "W/\"abc123_def-456\"").absoluteString
+                == "https://bike.lockdev.com/map-styles/dark.json?v=abc123_def-456"
+        )
+        #expect(APIService.normalizeStyleRevision("\"f342209a48b058d74d33123a\"") == "f342209a48b058d74d33123a")
+        #expect(APIService.normalizeStyleRevision("   ") == nil)
     }
 
     @Test func navigationCameraThrottleEnforcesIntervalHeadingAndDistanceThresholds() {

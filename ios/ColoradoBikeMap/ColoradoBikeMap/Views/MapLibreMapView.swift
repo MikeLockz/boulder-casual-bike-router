@@ -165,6 +165,7 @@ struct MapLibreMapView: UIViewRepresentable {
     @Binding var cameraPosition: MapCameraPosition
 
     let styleURL: URL
+    var styleReloadNonce: Int = 0
     let mapTheme: MapTheme
     let isNavigationActive: Bool
     let startLocation: CLLocationCoordinate2D?
@@ -212,6 +213,7 @@ struct MapLibreMapView: UIViewRepresentable {
         mapView.addGestureRecognizer(tapGesture)
 
         context.coordinator.lastAppliedStyleURL = styleURL
+        context.coordinator.lastStyleReloadNonce = styleReloadNonce
         context.coordinator.applyCamera(cameraPosition, to: mapView, animated: false)
         return mapView
     }
@@ -228,8 +230,13 @@ struct MapLibreMapView: UIViewRepresentable {
 
         if context.coordinator.lastAppliedStyleURL != styleURL {
             context.coordinator.lastAppliedStyleURL = styleURL
+            context.coordinator.lastStyleReloadNonce = styleReloadNonce
             context.coordinator.styleLoaded = false
             mapView.styleURL = styleURL
+        } else if context.coordinator.lastStyleReloadNonce != styleReloadNonce {
+            context.coordinator.lastStyleReloadNonce = styleReloadNonce
+            context.coordinator.styleLoaded = false
+            mapView.reloadStyle(nil)
         }
 
         context.coordinator.applyCamera(cameraPosition, to: mapView, animated: true)
@@ -243,6 +250,7 @@ struct MapLibreMapView: UIViewRepresentable {
     final class Coordinator: NSObject, MLNMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: MapLibreMapView
         var lastAppliedStyleURL: URL?
+        var lastStyleReloadNonce: Int = 0
         var styleLoaded = false
 
         private var isApplyingCamera = false
