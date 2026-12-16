@@ -225,3 +225,41 @@ The integration fixture verifies that the real callback still arrives after
 denied record subscriptions; production Compose CI checks both alias forms and
 non-client APIs against the actual frontend. Do not roll back to an older
 frontend/PocketBase-hook pair that predates these boundaries for production.
+
+## Cloudflare Free-Tier Edge Offload
+
+Static web assets (`frontend/`), canonical MapLibre styles (`/map-styles/{dark,daylight}.json`),
+and immutable PMTiles v3 vector tiles (`/tiles/<version>/bike-routes/*`) can be served directly
+from Cloudflare's free tier via the `colorado-bike-map-edge` Worker (`cloudflare/`) and the
+`colorado-bike-map-tiles` R2 bucket (`lockdev-infra/cloudflare/bike-edge.tf`), while dynamic
+routing, authentication, and telemetry continue straight to `VM 110` via explicit Worker bypass
+routes.
+
+```mermaid
+flowchart LR
+    Client["Web Browser or iOS App (bike.lockdev.com)"] --> CF["Cloudflare Edge (WAF + Cache Rules)"]
+
+    CF -->|"Static assets (unmetered)"| Assets["Workers Static Assets (frontend/, 1.8 MB)"]
+    CF -->|"/map-styles/*.json, /tiles/*, /edge-health"| Worker["colorado-bike-map-edge Worker + Cache API"]
+    Worker -->|"Range reads"| R2["Cloudflare R2 WNAM (bike-routes.pmtiles, 1.5 MB)"]
+
+    CF -->|"/api/*, /pb/*, /a/* (Worker bypass routes)"| Tunnel["Cloudflare Tunnel (DO VPS cloudflared)"]
+    Tunnel --> VPST["DO VPS Traefik (Rate Limit + HSTS)"]
+    VPST -->|"Tailscale TLS"| VM110["Home VM 110 lockdev-apps (nginx -> Flask/Rust + PB)"]
+
+    CF -.->|"/internal/*, /pb/_*"| Block["Blocked 403/404 (Edge + VPS + nginx)"]
+```
+
+- **Zero home WAN exposure:** Home router `Aspen` keeps zero open WAN ports; only outbound
+  Cloudflare Tunnel + Tailscale reach `VM 110`.
+- **Same-origin PWA & iOS contract:** Mounted on `bike.lockdev.com/*` so `frontend/sw.js`
+  same-origin tile caching and iOS `MapLibre` absolute URLs work without client changes.
+- **Version lockstep:** `python3 cloudflare/build_styles.py --check` enforces parity between
+  `backend/map_styles/*.json`, `cloudflare/src/styles.generated.js`, and the `br-<sha10>`
+  version in `backend/data_bundle.json`.
+- **Deployment & instant rollback:** Run `python3 cloudflare/deploy.py --apply` (or the
+  `Deploy Colorado Bike Map Cloudflare Edge` GitHub Actions workflow) to publish R2 tiles and
+  the Worker, and `lockdev-infra/cloudflare/sync-rules.py --with-bike-routes --apply` (or
+  `tofu apply` in `lockdev-infra/cloudflare/`) to reconcile edge cache rules and Worker routes.
+  Removing the `bike.lockdev.com/*` Worker route immediately falls back to the VM 110 origin
+  with zero downtime.
