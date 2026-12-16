@@ -1,0 +1,11 @@
+{
+  "name": "colorado-bike-map-edge",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test_worker.mjs",
+    "check:styles": "python3 build_styles.py --check",
+    "build:styles": "python3 build_styles.py",
+    "deploy": "python3 deploy.py --apply"
+  }
+}

@@ -1,0 +1,31 @@
+name = "colorado-bike-map-edge"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[assets]
+directory = "../frontend"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = [
+  "/tiles/*",
+  "/map-styles/*",
+  "/edge-health",
+  "/api/*",
+  "/pb/*",
+  "/a/*",
+  "/internal/*"
+]
+
+[[r2_buckets]]
+binding = "BIKE_TILES"
+bucket_name = "colorado-bike-map-tiles"
+
+[vars]
+BASEMAP_TILEJSON_URL = "https://tiles.openfreemap.org/planet"
+ACTIVE_TILE_VERSION = "br-9a4756e9e3"
+PUBLIC_ORIGIN = "https://bike.lockdev.com"
+
+# Primary route is declared in OpenTofu (lockdev-infra/cloudflare/bike-edge.tf)
+# alongside explicit bypass routes for /api/*, /pb/*, /a/*, and /internal/*.
+# Keep routes managed via IaC rather than duplicating mutable zone routes here.
