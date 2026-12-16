@@ -23,12 +23,15 @@
     --color-offstreet-multiuse: #00b0ff;
     --color-ebike-restricted: #ff9100;
     
-    /* Official Bike Routes Color Scheme (cool blue/violet background palette, distinct from emerald active route) */
+    /* Official Bike Routes Color Scheme (importance-first cool cyan/blue/violet ramp, distinct from emerald active route) */
+    --color-route-spine: #22d3ee;
+    --color-route-loop: #f59e0b;
     --color-route-multiuse: #38bdf8;
-    --color-route-protected: #6366f1;
+    --color-route-protected: #38bdf8;
     --color-route-lane: #60a5fa;
-    --color-route-designated: #c084fc;
-    --color-route-shoulder: #94a3b8;
+    --color-route-soft: #e2b07e;
+    --color-route-designated: #a78bfa;
+    --color-route-shoulder: #6e93b8;
 }
 
 * {
@@ -1731,7 +1734,13 @@ input[type="range"]::-webkit-slider-thumb:hover {
     display: inline-block;
 }
 
-/* Colors for lines */
+/* Colors & weights for network hierarchy legend lines */
+.legend-line.tier-spine { background-color: var(--color-route-spine); height: 5px; box-shadow: 0 0 6px rgba(34, 211, 238, 0.55); }
+.legend-line.tier-loop { background-color: var(--color-route-loop); height: 5px; box-shadow: 0 0 6px rgba(245, 158, 11, 0.5); }
+.legend-line.tier-major { background-color: var(--color-route-multiuse); height: 4px; }
+.legend-line.tier-secondary { background-color: var(--color-route-lane); height: 3px; }
+.legend-line.tier-soft { background: repeating-linear-gradient(90deg, var(--color-route-soft) 0 5px, transparent 5px 9px); height: 2.5px; }
+.legend-line.tier-local { background: repeating-linear-gradient(90deg, var(--color-route-designated) 0 6px, transparent 6px 10px); height: 2px; }
 .legend-line.multiuse { background-color: var(--color-route-multiuse); }
 .legend-line.protected { background-color: var(--color-route-protected); }
 .legend-line.bike-lane { background-color: var(--color-route-lane); }

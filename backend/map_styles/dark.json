@@ -1489,6 +1489,7 @@
       "type": "line",
       "source": "bike-routes",
       "source-layer": "bike_routes",
+      "minzoom": 12,
       "filter": [
         "==",
         [
@@ -1500,10 +1501,35 @@
       "layout": {
         "line-cap": "round",
         "line-join": "round",
+        "line-sort-key": [
+          "-",
+          10,
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ]
+        ],
         "visibility": "visible"
       },
       "paint": {
-        "line-color": "#c084fc",
+        "line-color": [
+          "match",
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ],
+          3,
+          "#c084fc",
+          "#9b7bd4"
+        ],
         "line-width": [
           "interpolate",
           [
@@ -1512,18 +1538,108 @@
           [
             "zoom"
           ],
-          9,
-          1.0,
           12,
-          1.8,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            1.4,
+            0.9
+          ],
           14,
-          2.6,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            2.4,
+            1.8
+          ],
           17,
-          4.0
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            3.8,
+            2.9
+          ]
         ],
-        "line-opacity": 0.78,
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            0.78,
+            0.0
+          ],
+          13,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            0.84,
+            0.5
+          ],
+          14.5,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            0.88,
+            0.76
+          ]
+        ],
         "line-dasharray": [
-          2.5,
+          2.4,
           2.0
         ]
       }
@@ -1533,18 +1649,35 @@
       "type": "line",
       "source": "bike-routes",
       "source-layer": "bike_routes",
-      "minzoom": 14,
+      "minzoom": 13,
       "filter": [
-        "==",
+        "match",
         [
           "get",
           "route_category"
         ],
-        "lanes"
+        [
+          "lanes",
+          "protected"
+        ],
+        true,
+        false
       ],
       "layout": {
         "line-cap": "round",
         "line-join": "round",
+        "line-sort-key": [
+          "-",
+          10,
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ]
+        ],
         "visibility": "visible"
       },
       "paint": {
@@ -1557,10 +1690,51 @@
           [
             "zoom"
           ],
+          13,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            4.6,
+            3.2
+          ],
           14,
-          4.4,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            5.4,
+            4.1
+          ],
           17,
-          6.8
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            7.6,
+            5.9
+          ]
         ],
         "line-opacity": [
           "interpolate",
@@ -1570,12 +1744,66 @@
           [
             "zoom"
           ],
+          13,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.55,
+            0.0
+          ],
           14,
-          0.0,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.72,
+            0.0
+          ],
           15,
-          0.55,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.8,
+            0.58
+          ],
           17,
-          0.78
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.84,
+            0.76
+          ]
         ]
       }
     },
@@ -1584,6 +1812,7 @@
       "type": "line",
       "source": "bike-routes",
       "source-layer": "bike_routes",
+      "minzoom": 10,
       "filter": [
         "==",
         [
@@ -1595,10 +1824,37 @@
       "layout": {
         "line-cap": "round",
         "line-join": "round",
+        "line-sort-key": [
+          "-",
+          10,
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ]
+        ],
         "visibility": "visible"
       },
       "paint": {
-        "line-color": "#60a5fa",
+        "line-color": [
+          "match",
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ],
+          1,
+          "#22d3ee",
+          2,
+          "#38bdf8",
+          "#60a5fa"
+        ],
         "line-width": [
           "interpolate",
           [
@@ -1607,16 +1863,152 @@
           [
             "zoom"
           ],
-          9,
-          1.1,
+          10,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            1,
+            2.2,
+            2,
+            1.5,
+            1.0
+          ],
           12,
-          2.0,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            1,
+            3.0,
+            2,
+            2.3,
+            1.4
+          ],
           14,
-          2.8,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            1,
+            4.2,
+            2,
+            3.3,
+            2.4
+          ],
           17,
-          4.4
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            1,
+            5.8,
+            2,
+            4.8,
+            3.8
+          ]
         ],
-        "line-opacity": 0.86
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          10,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            1,
+            0.94,
+            2,
+            0.82,
+            0.0
+          ],
+          11,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            1,
+            0.95,
+            2,
+            0.9,
+            0.0
+          ],
+          12,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            1,
+            0.96,
+            2,
+            0.92,
+            0.76
+          ],
+          13.5,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            1,
+            0.96,
+            2,
+            0.94,
+            0.86
+          ]
+        ]
       }
     },
     {
@@ -1624,6 +2016,7 @@
       "type": "line",
       "source": "bike-routes",
       "source-layer": "bike_routes",
+      "minzoom": 10,
       "filter": [
         "==",
         [
@@ -1635,10 +2028,22 @@
       "layout": {
         "line-cap": "round",
         "line-join": "round",
+        "line-sort-key": [
+          "-",
+          10,
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ]
+        ],
         "visibility": "visible"
       },
       "paint": {
-        "line-color": "#6366f1",
+        "line-color": "#38bdf8",
         "line-width": [
           "interpolate",
           [
@@ -1647,16 +2052,28 @@
           [
             "zoom"
           ],
-          9,
-          1.3,
+          10,
+          1.7,
           12,
-          2.4,
+          2.6,
           14,
-          3.6,
+          3.7,
           17,
-          5.2
+          5.3
         ],
-        "line-opacity": 0.92
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          10,
+          0.88,
+          11.5,
+          0.95
+        ]
       }
     },
     {
@@ -1679,7 +2096,7 @@
         "visibility": "visible"
       },
       "paint": {
-        "line-color": "#38bdf8",
+        "line-color": "#94a3b8",
         "line-width": [
           "interpolate",
           [
@@ -1689,9 +2106,9 @@
             "zoom"
           ],
           15,
-          1.8,
+          1.4,
           17,
-          3.0
+          2.4
         ],
         "line-opacity": [
           "interpolate",
@@ -1704,7 +2121,7 @@
           15,
           0.0,
           16,
-          0.78
+          0.76
         ],
         "line-dasharray": [
           1.0,
@@ -1752,10 +2169,35 @@
       "layout": {
         "line-cap": "round",
         "line-join": "round",
+        "line-sort-key": [
+          "-",
+          10,
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ]
+        ],
         "visibility": "visible"
       },
       "paint": {
-        "line-color": "#e2b07e",
+        "line-color": [
+          "match",
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ],
+          3,
+          "#e2b07e",
+          "#b88a5c"
+        ],
         "line-width": [
           "interpolate",
           [
@@ -1765,11 +2207,50 @@
             "zoom"
           ],
           12,
-          1.4,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            1.5,
+            0.9
+          ],
           14,
-          2.4,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            2.4,
+            1.8
+          ],
           17,
-          3.8
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            3.8,
+            3.0
+          ]
         ],
         "line-opacity": [
           "interpolate",
@@ -1780,11 +2261,50 @@
             "zoom"
           ],
           12,
-          0.45,
-          13.5,
-          0.82,
-          16,
-          0.92
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            0.72,
+            0.0
+          ],
+          13,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            0.85,
+            0.48
+          ],
+          14.5,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            3,
+            0.92,
+            0.82
+          ]
         ],
         "line-dasharray": [
           1.6,
@@ -1797,7 +2317,7 @@
       "type": "line",
       "source": "bike-routes",
       "source-layer": "bike_routes",
-      "minzoom": 11,
+      "minzoom": 10,
       "filter": [
         "all",
         [
@@ -1832,10 +2352,39 @@
       "layout": {
         "line-cap": "round",
         "line-join": "round",
+        "line-sort-key": [
+          "-",
+          10,
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ]
+        ],
         "visibility": "visible"
       },
       "paint": {
-        "line-color": "#22d3ee",
+        "line-color": [
+          "match",
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ],
+          1,
+          "#22d3ee",
+          2,
+          "#38bdf8",
+          3,
+          "#60a5fa",
+          "#6e93b8"
+        ],
         "line-width": [
           "interpolate",
           [
@@ -1844,12 +2393,66 @@
           [
             "zoom"
           ],
-          11,
-          1.2,
+          10,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            1.5,
+            1.0
+          ],
+          12,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            2.4,
+            1.4
+          ],
           14,
-          2.6,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            3.4,
+            2.4
+          ],
           17,
-          4.0
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            4.9,
+            3.7
+          ]
         ],
         "line-opacity": [
           "interpolate",
@@ -1859,16 +2462,66 @@
           [
             "zoom"
           ],
+          10,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.84,
+            0.0
+          ],
           11,
-          0.55,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.92,
+            0.0
+          ],
+          12,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.94,
+            0.72
+          ],
           13.5,
-          0.82,
-          16,
-          0.9
-        ],
-        "line-dasharray": [
-          4.0,
-          1.4
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.95,
+            0.86
+          ]
         ]
       }
     },
@@ -1877,6 +2530,7 @@
       "type": "line",
       "source": "bike-routes",
       "source-layer": "bike_routes",
+      "minzoom": 10,
       "filter": [
         "all",
         [
@@ -1927,10 +2581,39 @@
       "layout": {
         "line-cap": "round",
         "line-join": "round",
+        "line-sort-key": [
+          "-",
+          10,
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ]
+        ],
         "visibility": "visible"
       },
       "paint": {
-        "line-color": "#38bdf8",
+        "line-color": [
+          "match",
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ],
+          1,
+          "#22d3ee",
+          2,
+          "#38bdf8",
+          3,
+          "#60a5fa",
+          "#6e93b8"
+        ],
         "line-width": [
           "interpolate",
           [
@@ -1939,16 +2622,165 @@
           [
             "zoom"
           ],
-          9,
-          1.3,
+          10,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            1.7,
+            3,
+            1.1,
+            0.8
+          ],
           12,
-          2.4,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            2.6,
+            3,
+            1.5,
+            1.0
+          ],
           14,
-          3.4,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            3.7,
+            3,
+            2.5,
+            1.7
+          ],
           17,
-          5.0
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            5.3,
+            3,
+            3.9,
+            2.8
+          ]
         ],
-        "line-opacity": 0.9
+        "line-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          10,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.88,
+            0.0
+          ],
+          11,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.94,
+            0.0
+          ],
+          12,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.95,
+            3,
+            0.82,
+            0.0
+          ],
+          13,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.96,
+            3,
+            0.9,
+            0.52
+          ],
+          14.5,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.96,
+            3,
+            0.92,
+            0.76
+          ]
+        ]
       }
     },
     {
@@ -1956,6 +2788,7 @@
       "type": "line",
       "source": "bike-routes",
       "source-layer": "bike_routes",
+      "minzoom": 8,
       "filter": [
         "!=",
         [
@@ -1975,12 +2808,18 @@
       },
       "paint": {
         "line-color": [
-          "coalesce",
+          "match",
           [
-            "get",
-            "featured_color"
+            "coalesce",
+            [
+              "get",
+              "featured_tier"
+            ],
+            "signature"
           ],
-          "#38bdf8"
+          "loop",
+          "#f59e0b",
+          "#22d3ee"
         ],
         "line-width": [
           "interpolate",
@@ -1990,14 +2829,14 @@
           [
             "zoom"
           ],
-          9,
-          3.6,
-          12,
-          6.4,
+          8,
+          4.8,
+          11,
+          7.2,
           14,
-          8.6,
+          10.2,
           17,
-          11.4
+          13.4
         ],
         "line-opacity": 0.28,
         "line-blur": 1.2
@@ -2008,6 +2847,7 @@
       "type": "line",
       "source": "bike-routes",
       "source-layer": "bike_routes",
+      "minzoom": 8,
       "filter": [
         "!=",
         [
@@ -2027,12 +2867,18 @@
       },
       "paint": {
         "line-color": [
-          "coalesce",
+          "match",
           [
-            "get",
-            "featured_color"
+            "coalesce",
+            [
+              "get",
+              "featured_tier"
+            ],
+            "signature"
           ],
-          "#38bdf8"
+          "loop",
+          "#f59e0b",
+          "#22d3ee"
         ],
         "line-width": [
           "interpolate",
@@ -2042,16 +2888,16 @@
           [
             "zoom"
           ],
-          9,
-          1.8,
-          12,
-          3.0,
+          8,
+          2.3,
+          11,
+          3.4,
           14,
-          4.2,
+          4.8,
           17,
-          5.8
+          6.6
         ],
-        "line-opacity": 0.96
+        "line-opacity": 0.98
       }
     },
     {
@@ -2059,7 +2905,7 @@
       "type": "symbol",
       "source": "bike-routes",
       "source-layer": "bike_routes",
-      "minzoom": 12,
+      "minzoom": 10,
       "filter": [
         "all",
         [
@@ -2089,7 +2935,7 @@
       ],
       "layout": {
         "symbol-placement": "line",
-        "symbol-spacing": 320,
+        "symbol-spacing": 300,
         "text-field": [
           "get",
           "label_name"
@@ -2105,11 +2951,11 @@
           [
             "zoom"
           ],
-          12,
-          10.5,
-          15,
-          12.5,
-          17,
+          10,
+          10.0,
+          13,
+          11.8,
+          16,
           13.5
         ],
         "text-max-angle": 30,
@@ -2118,15 +2964,21 @@
       },
       "paint": {
         "text-color": [
-          "coalesce",
+          "match",
           [
-            "get",
-            "featured_color"
+            "coalesce",
+            [
+              "get",
+              "featured_tier"
+            ],
+            "signature"
           ],
-          "#e2e8f0"
+          "loop",
+          "#fbbf24",
+          "#67e8f9"
         ],
         "text-halo-color": "rgba(11, 15, 23, 0.92)",
-        "text-halo-width": 1.8
+        "text-halo-width": 1.9
       }
     },
     {
@@ -2134,7 +2986,7 @@
       "type": "symbol",
       "source": "bike-routes",
       "source-layer": "bike_routes",
-      "minzoom": 14,
+      "minzoom": 12,
       "filter": [
         "all",
         [
@@ -2162,12 +3014,27 @@
           ""
         ],
         [
-          "==",
+          "any",
           [
-            "get",
-            "route_category"
+            "==",
+            [
+              "get",
+              "route_category"
+            ],
+            "paths"
           ],
-          "paths"
+          [
+            "<=",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2
+          ]
         ]
       ],
       "layout": {
@@ -2188,19 +3055,148 @@
           [
             "zoom"
           ],
+          12,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            10.5,
+            9.5
+          ],
           14,
-          10.0,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            11.5,
+            10.0
+          ],
           17,
-          12.0
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            13.0,
+            11.8
+          ]
         ],
         "text-max-angle": 30,
         "text-padding": 4,
         "visibility": "visible"
       },
       "paint": {
-        "text-color": "#e2e8f0",
+        "text-color": [
+          "match",
+          [
+            "coalesce",
+            [
+              "get",
+              "bike_tier"
+            ],
+            4
+          ],
+          2,
+          "#7dd3fc",
+          "#e2e8f0"
+        ],
+        "text-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.9,
+            0.0
+          ],
+          13.5,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.95,
+            0.0
+          ],
+          14,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.98,
+            3,
+            0.88,
+            0.0
+          ],
+          15,
+          [
+            "match",
+            [
+              "coalesce",
+              [
+                "get",
+                "bike_tier"
+              ],
+              4
+            ],
+            2,
+            0.98,
+            3,
+            0.94,
+            4,
+            0.78,
+            0.0
+          ]
+        ],
         "text-halo-color": "rgba(11, 15, 23, 0.92)",
-        "text-halo-width": 1.5
+        "text-halo-width": 1.6
       }
     },
     {

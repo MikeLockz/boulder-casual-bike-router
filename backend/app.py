@@ -2614,10 +2614,22 @@ def _format_bike_route_label(raw_name):
     return text
 
 
+_BIKE_ROUTE_FEATURED_EXCLUDED_TOKENS = (
+    "network trail",
+    "access",
+    "spur",
+    "connector",
+    "connection",
+    "park trail",
+)
+
+
 def match_featured_bike_route(name):
     """Match a trail/route name to a curated featured loop or signature regional trail spec."""
     low = " ".join(str(name or "").strip().lower().split())
     if not low or low in _BIKE_ROUTE_GENERIC_LABELS or low.startswith("unnamed "):
+        return None
+    if any(tok in low for tok in _BIKE_ROUTE_FEATURED_EXCLUDED_TOKENS):
         return None
     for spec in BIKE_ROUTE_FEATURED_SPECS:
         for pattern in spec["patterns"]:
@@ -2682,11 +2694,13 @@ def classify_bike_route_tier(
     is_atc=False,
     daily_bikes=0.0,
     width_ft=0.0,
+    osm_network="",
 ):
     """Assign a 1-5 road-map-style importance tier for progressive zoom disclosure & styling."""
     if category == "connectors":
         return 5
-    if featured_route:
+    net = str(osm_network or "").strip().lower()
+    if featured_route or (net == "rcn" and category == "paths"):
         return 1
     if category == "protected":
         return 2
@@ -2698,6 +2712,7 @@ def classify_bike_route_tier(
     if category in {"paths", "lanes"} and path_subtype != "soft":
         if (
             is_atc
+            or net in {"rcn", "lcn"}
             or bikes >= BIKE_TIER_HIGH_DAILY_BIKES
             or (category == "paths" and path_subtype == "paved" and has_name and width >= 10.0)
         ):
@@ -2713,11 +2728,88 @@ def classify_bike_route_tier(
         return 4
 
     if path_subtype == "soft" or category == "designated":
-        if is_atc or bikes >= BIKE_TIER_MODERATE_DAILY_BIKES:
+        if is_atc or net in {"rcn", "lcn"} or bikes >= BIKE_TIER_MODERATE_DAILY_BIKES:
             return 3
         return 4
 
     return 4
+
+
+class _OsmBikeRouteSpatialIndex:
+    """Grid spatial index over OSM `route=bicycle` (`rcn`/`lcn`) ways from cached OSM JSON files."""
+
+    _NET_RANK = {"lcn": 1, "rcn": 2, "ncn": 3}
+
+    def __init__(self, osm_files, cell_size=0.002):
+        self.cell_size = float(cell_size)
+        self.segs = []
+        self.grid = {}
+        self._load(osm_files)
+
+    def _cell(self, lat, lon):
+        return (int(math.floor(lat / self.cell_size)), int(math.floor(lon / self.cell_size)))
+
+    def _load(self, osm_files):
+        for path in osm_files or ():
+            if not path or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except Exception as exc:
+                print(f"Skipping OSM bike relation index for {os.path.basename(path)}: {exc}")
+                continue
+            nodes = {}
+            for el in data.get("elements") or ():
+                if el.get("type") == "node" and "lat" in el and "lon" in el:
+                    nodes[el["id"]] = (float(el["lat"]), float(el["lon"]))
+            for el in data.get("elements") or ():
+                if el.get("type") != "way":
+                    continue
+                tags = el.get("tags") or {}
+                net = str(tags.get("bike_route_network") or "").strip().lower()
+                if net not in self._NET_RANK:
+                    continue
+                meta = {
+                    "network": net,
+                    "name": str(tags.get("bike_route_name") or "").strip(),
+                    "rank": self._NET_RANK[net],
+                }
+                nds = [nodes[nid] for nid in el.get("nodes") or () if nid in nodes]
+                for (lat1, lon1), (lat2, lon2) in zip(nds, nds[1:]):
+                    idx = len(self.segs)
+                    self.segs.append((lat1, lon1, lat2, lon2, meta))
+                    c1 = self._cell(min(lat1, lat2), min(lon1, lon2))
+                    c2 = self._cell(max(lat1, lat2), max(lon1, lon2))
+                    if (c2[0] - c1[0]) > 25 or (c2[1] - c1[1]) > 25:
+                        continue
+                    for x in range(c1[0], c2[0] + 1):
+                        for y in range(c1[1], c2[1] + 1):
+                            self.grid.setdefault((x, y), []).append(idx)
+
+    def match(self, lat, lon, max_dist_m=30.0):
+        if not self.segs:
+            return None
+        from calibration_index import _point_to_seg_m
+
+        cx, cy = self._cell(lat, lon)
+        best = None
+        best_key = (-1, float("inf"))
+        seen = set()
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for idx in self.grid.get((cx + dx, cy + dy), ()):
+                    if idx in seen:
+                        continue
+                    seen.add(idx)
+                    lat1, lon1, lat2, lon2, meta = self.segs[idx]
+                    d = _point_to_seg_m(lat, lon, lat1, lon1, lat2, lon2)
+                    if d <= max_dist_m:
+                        cand_key = (meta["rank"], -d)
+                        if best is None or cand_key > best_key:
+                            best_key = cand_key
+                            best = meta
+        return best
 
 
 def simplify_bike_route_geometry(geometry):
@@ -3233,7 +3325,6 @@ def build_bike_routes_geojson(
 
                 name = _clean_bike_route_name(props.get("STREETNAME"), props.get("NAME"), fallback="Unnamed Street")
                 label_name = _format_bike_route_label(name)
-                featured = match_featured_bike_route(name)
                 width_ft = _parse_bike_width_ft(props.get("WIDTH_FT"))
                 for line in bike_route_geometry_paths(geom):
                     if isinstance(line, list) and len(line) >= 2:
@@ -3243,10 +3334,10 @@ def build_bike_routes_geojson(
                             "facility_type": fac_type,
                             "path_subtype": "",
                             "name": name,
-                            "label_name": featured["label"] if featured else label_name,
-                            "featured_route": featured["slug"] if featured else "",
-                            "featured_tier": featured["tier"] if featured else "",
-                            "featured_color": featured["color"] if featured else "",
+                            "label_name": label_name,
+                            "featured_route": "",
+                            "featured_tier": "",
+                            "featured_color": "",
                             "width_ft": width_ft,
                             "line": line,
                         })
@@ -3393,6 +3484,12 @@ def build_bike_routes_geojson(
     except Exception as exc:
         print(f"Skipping calibration tier enrichment for {region_id}: {exc}")
 
+    osm_route_files = iter_configured_source_files(config, "osm_cache_file", "osm_cache_files")
+    osm_route_index = _OsmBikeRouteSpatialIndex(osm_route_files)
+    verify_signature_spines = bool(osm_route_index.segs) and (
+        cal_index is not None and bool(getattr(cal_index, "_corridor_segs", None))
+    )
+
     features = []
     for item in deduped:
         coords = simplify_bike_route_line(item["line"]) if simplify else item["line"]
@@ -3401,28 +3498,54 @@ def build_bike_routes_geojson(
 
         is_atc = False
         daily_bikes = 0.0
-        if cal_index is not None and item["category"] != "connectors":
+        osm_network = ""
+        osm_route_name = ""
+        if item["category"] != "connectors":
             probe_pts = _sample_bike_line_points(item["line"])
             atc_name_candidate = ""
+            best_osm_rank = -1
             for lon, lat in probe_pts:
-                atc_match = cal_index.match_active_corridor(lat, lon, max_dist_m=28.0)
-                if atc_match and str(atc_match.get("status") or "").strip().upper() != "PROPOSED":
-                    is_atc = True
-                    if not atc_name_candidate:
-                        atc_name_candidate = _format_bike_route_label(atc_match.get("name"))
-                station = cal_index.nearest_bike_count(lat, lon, max_dist_m=120.0)
-                if station:
-                    bikes_val = float(
-                        station.get("median_daily_bikes")
-                        or station.get("mean_daily_bikes")
-                        or 0.0
-                    )
-                    if bikes_val > daily_bikes:
-                        daily_bikes = bikes_val
-            if is_atc and not item.get("label_name") and atc_name_candidate:
-                item["label_name"] = atc_name_candidate
-                if str(item.get("name") or "").lower().startswith("unnamed"):
-                    item["name"] = atc_name_candidate
+                if cal_index is not None:
+                    atc_match = cal_index.match_active_corridor(lat, lon, max_dist_m=28.0)
+                    if atc_match and str(atc_match.get("status") or "").strip().upper() != "PROPOSED":
+                        is_atc = True
+                        if not atc_name_candidate:
+                            atc_name_candidate = _format_bike_route_label(atc_match.get("name"))
+                    station = cal_index.nearest_bike_count(lat, lon, max_dist_m=120.0)
+                    if station:
+                        bikes_val = float(
+                            station.get("median_daily_bikes")
+                            or station.get("mean_daily_bikes")
+                            or 0.0
+                        )
+                        if bikes_val > daily_bikes:
+                            daily_bikes = bikes_val
+                if osm_route_index.segs:
+                    osm_match = osm_route_index.match(lat, lon, max_dist_m=30.0)
+                    if osm_match and osm_match["rank"] > best_osm_rank:
+                        best_osm_rank = osm_match["rank"]
+                        osm_network = osm_match["network"]
+                        osm_route_name = _format_bike_route_label(osm_match.get("name"))
+            if not item.get("label_name"):
+                fallback_lbl = osm_route_name or atc_name_candidate
+                if fallback_lbl:
+                    item["label_name"] = fallback_lbl
+                    if str(item.get("name") or "").lower().startswith("unnamed"):
+                        item["name"] = fallback_lbl
+
+        # Demote unverified neighborhood spurs/park branches that merely share a signature trail's
+        # creek/subdivision name (e.g. Superior HOA paths) when real ATC + OSM relation indices exist.
+        if (
+            verify_signature_spines
+            and item.get("featured_route")
+            and item.get("featured_tier") == "signature"
+            and item["category"] != "featured"
+            and not is_atc
+            and not osm_network
+        ):
+            item["featured_route"] = ""
+            item["featured_tier"] = ""
+            item["featured_color"] = ""
 
         width_ft = float(item.get("width_ft") or 0.0)
         bike_tier = classify_bike_route_tier(
@@ -3433,6 +3556,7 @@ def build_bike_routes_geojson(
             is_atc=is_atc,
             daily_bikes=daily_bikes,
             width_ft=width_ft,
+            osm_network=osm_network,
         )
 
         props_out = {
@@ -3446,6 +3570,7 @@ def build_bike_routes_geojson(
             "featured_color": item.get("featured_color", ""),
             "bike_tier": bike_tier,
             "is_atc": is_atc,
+            "osm_network": osm_network,
             "daily_bikes": int(round(daily_bikes)),
             "width_ft": round(width_ft, 1),
         }

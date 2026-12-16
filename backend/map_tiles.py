@@ -304,6 +304,11 @@ def create_map_tiles_blueprint():
                     "route_category": "String",
                     "FACILITYTYPE": "String",
                     "name": "String",
+                    "bike_tier": "Number",
+                    "is_atc": "Boolean",
+                    "osm_network": "String",
+                    "daily_bikes": "Number",
+                    "width_ft": "Number",
                 },
             }
         ]
