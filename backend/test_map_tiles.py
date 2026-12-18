@@ -888,5 +888,160 @@ class MultiscaleCorridorGeneralizationTests(unittest.TestCase):
         )
 
 
+class ForbiddenHighwayFilterTests(unittest.TestCase):
+    def _write_json(self, directory, filename, payload):
+        path = os.path.join(directory, filename)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        return path
+
+    def _make_osm_payload(self):
+        return {
+            "elements": [
+                # Northwest Parkway toll motorway (lat 39.9580, lon -105.106 .. -105.100)
+                {"type": "node", "id": 1, "lat": 39.95780, "lon": -105.1060},
+                {"type": "node", "id": 2, "lat": 39.95810, "lon": -105.1030},
+                {"type": "node", "id": 3, "lat": 39.95822, "lon": -105.1000},
+                {
+                    "type": "way",
+                    "id": 100,
+                    "nodes": [1, 2, 3],
+                    "tags": {"highway": "motorway", "toll": "yes", "bicycle": "no", "name": "Northwest Parkway"},
+                },
+                # Parallel bikeable frontage/arterial road ~15m north (lat 39.95824 .. 39.95836)
+                {"type": "node", "id": 4, "lat": 39.95825, "lon": -105.1060},
+                {"type": "node", "id": 5, "lat": 39.95825, "lon": -105.1030},
+                {
+                    "type": "way",
+                    "id": 101,
+                    "nodes": [4, 5],
+                    "tags": {"highway": "secondary", "name": "West Dillon Frontage"},
+                },
+                # Trunk expressway with explicit bicycle=no
+                {"type": "node", "id": 6, "lat": 39.9400, "lon": -105.1277},
+                {"type": "node", "id": 7, "lat": 39.9440, "lon": -105.1277},
+                {
+                    "type": "way",
+                    "id": 102,
+                    "nodes": [6, 7],
+                    "tags": {"highway": "trunk", "bicycle": "no", "toll": "no", "name": "Northwest Parkway"},
+                },
+                # Trunk road that allows bikes (e.g. painted bike lane, no bicycle=no)
+                {"type": "node", "id": 8, "lat": 39.9340, "lon": -105.1275},
+                {"type": "node", "id": 9, "lat": 39.9360, "lon": -105.1275},
+                {
+                    "type": "way",
+                    "id": 103,
+                    "nodes": [8, 9],
+                    "tags": {"highway": "trunk", "cycleway:right": "lane", "name": "StorageTek Bridge"},
+                },
+            ]
+        }
+
+    def test_index_flags_toll_motorway_and_nobike_trunk_but_preserves_frontage_and_bikeable_trunk(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            osm_path = self._write_json(tmpdir, "osm.json", self._make_osm_payload())
+            idx = router._OsmForbiddenHighwaySpatialIndex([osm_path])
+
+            # Stale pre-realignment shoulder starting off-road and running onto NW Pkwy toll road
+            self.assertTrue(
+                idx.is_line_on_forbidden_highway(
+                    [[-105.1093, 39.95773], [-105.1050, 39.95782], [-105.1030, 39.95808], [-105.1004, 39.95821]]
+                )
+            )
+            # On-street bike lane on bicycle=no trunk expressway
+            self.assertTrue(
+                idx.is_line_on_forbidden_highway([[-105.1277, 39.9402], [-105.1277, 39.9438]])
+            )
+            # Legitimate bike lane on a bikeable parallel road 15m from the motorway
+            self.assertFalse(
+                idx.is_line_on_forbidden_highway([[-105.1059, 39.95825], [-105.1031, 39.95825]])
+            )
+            # Legitimate bike lane on a bikeable trunk bridge (no bicycle=no)
+            self.assertFalse(
+                idx.is_line_on_forbidden_highway([[-105.1275, 39.9342], [-105.1275, 39.9358]])
+            )
+
+    def test_build_bike_routes_geojson_filters_toll_road_shoulder_and_keeps_parallel_path_and_frontage(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            osm_path = self._write_json(tmpdir, "osm.json", self._make_osm_payload())
+            stress_path = self._write_json(
+                tmpdir,
+                "stress.json",
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "FACILITYTYPE": "Bikeable Shoulder",
+                                "STREETNAME": "Broomfield Bikeable Shoulder",
+                                "SOURCE_REGION": "boulder_county",
+                                "SOURCE_PRIORITY": 20,
+                            },
+                            "geometry": {
+                                "type": "LineString",
+                                "coordinates": [
+                                    [-105.1093, 39.95773],
+                                    [-105.1050, 39.95782],
+                                    [-105.1030, 39.95808],
+                                    [-105.1004, 39.95821],
+                                ],
+                            },
+                        },
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "FACILITYTYPE": "On-Street Bike Lane",
+                                "STREETNAME": "West Dillon Frontage",
+                                "SOURCE_REGION": "drcog",
+                                "SOURCE_PRIORITY": 30,
+                            },
+                            "geometry": {
+                                "type": "LineString",
+                                "coordinates": [[-105.1059, 39.95825], [-105.1031, 39.95825]],
+                            },
+                        },
+                    ],
+                },
+            )
+            offstreet_path = self._write_json(
+                tmpdir,
+                "offstreet.json",
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "FACILITYTYPE": "Multi-Use Path",
+                                "NAME": "Parallel Bikeway",
+                                "SOURCE_REGION": "boulder_county",
+                                "SOURCE_PRIORITY": 20,
+                            },
+                            "geometry": {
+                                "type": "LineString",
+                                "coordinates": [[-105.1060, 39.95770], [-105.1000, 39.95812]],
+                            },
+                        }
+                    ],
+                },
+            )
+            fake_config = {
+                "stress_cache_files": [stress_path],
+                "offstreet_cache_files": [offstreet_path],
+                "osm_cache_files": [osm_path],
+            }
+            with patch.object(router, "get_region_config", return_value=fake_config):
+                gj = router.build_bike_routes_geojson(
+                    "test_region",
+                    simplify=False,
+                    store=False,
+                    include_official_loops=False,
+                )
+            names = sorted(feat["properties"]["name"] for feat in gj["features"])
+            self.assertEqual(names, ["Parallel Bikeway", "West Dillon Frontage"])
+
+
 if __name__ == "__main__":
     unittest.main()
