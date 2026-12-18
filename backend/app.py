@@ -3008,6 +3008,196 @@ class _OsmNamedPathSpatialIndex:
         return max(counts.items(), key=lambda kv: kv[1])[0]
 
 
+class _OsmForbiddenHighwaySpatialIndex:
+    """Grid spatial index over OSM motorways, toll roads, and bicycle=no expressways vs bikeable roads."""
+
+    _FORBIDDEN_HIGHWAYS = {"motorway", "motorway_link"}
+    _TRUNK_HIGHWAYS = {"trunk", "trunk_link"}
+    _BIKEABLE_ROAD_HIGHWAYS = {
+        "trunk",
+        "trunk_link",
+        "primary",
+        "primary_link",
+        "secondary",
+        "secondary_link",
+        "tertiary",
+        "tertiary_link",
+        "unclassified",
+        "residential",
+        "living_street",
+        "service",
+    }
+
+    def __init__(self, osm_files, cell_size=0.002):
+        self.cell_size = float(cell_size)
+        self.forbidden_segs = []
+        self.forbidden_grid = {}
+        self.road_segs = []
+        self.road_grid = {}
+        self._load(osm_files)
+
+    def _cell(self, lat, lon):
+        return (int(math.floor(lat / self.cell_size)), int(math.floor(lon / self.cell_size)))
+
+    @staticmethod
+    def _pt_to_seg_m(px, py, x1, y1, x2, y2):
+        cos_lat = math.cos(math.radians(py))
+        mx = 111320.0 * cos_lat
+        my = 110540.0
+        ax, ay = (x1 - px) * mx, (y1 - py) * my
+        bx, by = (x2 - px) * mx, (y2 - py) * my
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        if l2 <= 1e-9:
+            return math.hypot(ax, ay)
+        t = max(0.0, min(1.0, -(ax * dx + ay * dy) / l2))
+        return math.hypot(ax + t * dx, ay + t * dy)
+
+    def _index_segment(self, segs, grid, x1, y1, x2, y2, tx, ty):
+        idx = len(segs)
+        segs.append((x1, y1, x2, y2, tx, ty))
+        c1 = self._cell(min(y1, y2), min(x1, x2))
+        c2 = self._cell(max(y1, y2), max(x1, x2))
+        if (c2[0] - c1[0]) > 25 or (c2[1] - c1[1]) > 25:
+            return
+        for cx in range(c1[0], c2[0] + 1):
+            for cy in range(c1[1], c2[1] + 1):
+                grid.setdefault((cx, cy), []).append(idx)
+
+    def _load(self, osm_files):
+        seen_ways = set()
+        for path in osm_files or ():
+            if not path or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except Exception as exc:
+                print(f"Skipping OSM forbidden highway index for {os.path.basename(path)}: {exc}")
+                continue
+            nodes = {}
+            for el in data.get("elements") or ():
+                if el.get("type") == "node" and "lat" in el and "lon" in el:
+                    nodes[el["id"]] = (float(el["lon"]), float(el["lat"]))
+            for el in data.get("elements") or ():
+                if el.get("type") != "way":
+                    continue
+                wid = el.get("id")
+                if wid is not None:
+                    if wid in seen_ways:
+                        continue
+                    seen_ways.add(wid)
+                tags = el.get("tags") or {}
+                hw = str(tags.get("highway") or "").strip().lower()
+                if not hw:
+                    continue
+                toll = str(tags.get("toll") or "").strip().lower()
+                bike = str(tags.get("bicycle") or "").strip().lower()
+                is_forbidden = (
+                    hw in self._FORBIDDEN_HIGHWAYS
+                    or toll in {"yes", "lane"}
+                    or (hw in self._TRUNK_HIGHWAYS and bike == "no")
+                )
+                is_bikeable_road = (
+                    not is_forbidden
+                    and hw in self._BIKEABLE_ROAD_HIGHWAYS
+                    and bike != "no"
+                )
+                if not is_forbidden and not is_bikeable_road:
+                    continue
+                nds = [nodes[nid] for nid in el.get("nodes") or () if nid in nodes]
+                if len(nds) < 2:
+                    continue
+                segs = self.forbidden_segs if is_forbidden else self.road_segs
+                grid = self.forbidden_grid if is_forbidden else self.road_grid
+                for (x1, y1), (x2, y2) in zip(nds, nds[1:]):
+                    cos_lat = math.cos(math.radians((y1 + y2) * 0.5))
+                    dx = (x2 - x1) * 111320.0 * cos_lat
+                    dy = (y2 - y1) * 110540.0
+                    dist = math.hypot(dx, dy)
+                    if dist < 1e-3:
+                        continue
+                    self._index_segment(segs, grid, x1, y1, x2, y2, dx / dist, dy / dist)
+
+    def _min_aligned_dist(self, px, py, tx, ty, segs, grid, max_dist_m, min_alignment):
+        if not segs:
+            return float("inf")
+        cx, cy = self._cell(py, px)
+        best_d = float(max_dist_m) + 1.0
+        seen = set()
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for idx in grid.get((cx + dx, cy + dy), ()):
+                    if idx in seen:
+                        continue
+                    seen.add(idx)
+                    x1, y1, x2, y2, stx, sty = segs[idx]
+                    if abs(tx * stx + ty * sty) < min_alignment:
+                        continue
+                    d = self._pt_to_seg_m(px, py, x1, y1, x2, y2)
+                    if d < best_d:
+                        best_d = d
+        return best_d if best_d <= max_dist_m else float("inf")
+
+    def is_line_on_forbidden_highway(
+        self,
+        coords,
+        forbidden_dist_m=22.0,
+        bikeable_road_dist_m=14.0,
+        on_road_dist_m=16.0,
+        road_margin_m=3.0,
+        min_alignment=0.819,
+        step_m=25.0,
+        min_forbidden_m=20.0,
+        min_forbidden_ratio=0.5,
+        max_on_road_ratio=0.25,
+    ):
+        """Return True when an on-street polyline lies on a motorway/toll/no-bike expressway rather than a bikeable road."""
+        if not self.forbidden_segs or not coords or len(coords) < 2:
+            return False
+        total_len = 0.0
+        forbidden_len = 0.0
+        on_road_len = 0.0
+        road_search_m = max(float(forbidden_dist_m), float(on_road_dist_m))
+        for a, b in zip(coords, coords[1:]):
+            x1, y1 = float(a[0]), float(a[1])
+            x2, y2 = float(b[0]), float(b[1])
+            cos_lat = math.cos(math.radians((y1 + y2) * 0.5))
+            dx = (x2 - x1) * 111320.0 * cos_lat
+            dy = (y2 - y1) * 110540.0
+            seg_len = math.hypot(dx, dy)
+            if seg_len < 1e-3:
+                continue
+            tx, ty = dx / seg_len, dy / seg_len
+            n_steps = max(1, int(math.ceil(seg_len / float(step_m))))
+            step_len = seg_len / n_steps
+            for k in range(n_steps):
+                tm = (k + 0.5) / n_steps
+                px = x1 + (x2 - x1) * tm
+                py = y1 + (y2 - y1) * tm
+                d_forb = self._min_aligned_dist(
+                    px, py, tx, ty, self.forbidden_segs, self.forbidden_grid, forbidden_dist_m, min_alignment
+                )
+                d_road = self._min_aligned_dist(
+                    px, py, tx, ty, self.road_segs, self.road_grid, road_search_m, min_alignment
+                )
+                is_forb = d_forb <= forbidden_dist_m and (
+                    d_road > bikeable_road_dist_m or (d_forb + road_margin_m) < d_road
+                )
+                total_len += step_len
+                if is_forb:
+                    forbidden_len += step_len
+                elif d_road <= on_road_dist_m:
+                    on_road_len += step_len
+        if total_len <= 0.0 or forbidden_len <= 0.0:
+            return False
+        on_road_ratio = on_road_len / total_len
+        forbidden_ratio = forbidden_len / total_len
+        return on_road_ratio < max_on_road_ratio and (
+            forbidden_len >= min_forbidden_m or forbidden_ratio >= min_forbidden_ratio
+        )
+
+
 def _bike_polyline_length_m(coords):
     tot = 0.0
     for (x1, y1), (x2, y2) in zip(coords, coords[1:]):
@@ -3850,6 +4040,26 @@ def build_bike_routes_geojson(
         except Exception as e:
             print(f"Error compiling off-street routes for {region_id} ({os.path.basename(offstreet_file)}): {e}")
 
+    osm_route_files = list(iter_configured_source_files(config, "osm_cache_file", "osm_cache_files"))
+    osm_forbidden_highway_index = _OsmForbiddenHighwaySpatialIndex(osm_route_files)
+    if osm_forbidden_highway_index.forbidden_segs:
+        filtered_candidates = []
+        suppressed_highway_count = 0
+        for item in candidates:
+            if (
+                item["category"] in BIKE_ROUTE_ONSTREET_CATEGORIES
+                and osm_forbidden_highway_index.is_line_on_forbidden_highway(item["line"])
+            ):
+                suppressed_highway_count += 1
+                continue
+            filtered_candidates.append(item)
+        if suppressed_highway_count:
+            print(
+                f"Filtered {suppressed_highway_count} on-street GIS bike segments overlapping "
+                f"motorways, toll roads, or bicycle=no expressways for {region_id}."
+            )
+        candidates = filtered_candidates
+
     deduped = _deduplicate_bike_route_candidates(
         candidates,
         city_sidewalk_grid,
@@ -3884,7 +4094,6 @@ def build_bike_routes_geojson(
     except Exception as exc:
         print(f"Skipping calibration tier enrichment for {region_id}: {exc}")
 
-    osm_route_files = iter_configured_source_files(config, "osm_cache_file", "osm_cache_files")
     osm_route_index = _OsmBikeRouteSpatialIndex(osm_route_files)
     osm_named_path_index = _OsmNamedPathSpatialIndex(osm_route_files)
     verify_signature_spines = bool(osm_route_index.segs) and (
