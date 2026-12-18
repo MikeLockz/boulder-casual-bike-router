@@ -74,9 +74,9 @@ def main():
                 assert resp.headers.get('Content-Encoding') == 'gzip'
                 assert 'immutable' in (resp.headers.get('Cache-Control') or '')
             assert status(f'/tiles/{br_version}/bike-routes/12/0/0.pbf') == 204
-            query="import sqlite3,json; db=sqlite3.connect('file:/srv/lockdev-apps/data/colorado-bike-map/pocketbase/data.db?mode=ro',uri=True); print(json.dumps([r[0] for r in db.execute(\"select id from _collections where name in ('navigation_routes','navigation_ticks','place_search_events','route_analytics_events','_superusers')\")]))"
+            query="import sqlite3,json; db=sqlite3.connect('file:/srv/lockdev-apps/data/colorado-bike-map/pocketbase/data.db?mode=ro',uri=True); print(json.dumps([r[0] for r in db.execute(\"select id from _collections where name in ('navigation_routes','navigation_ticks','place_search_events','route_analytics_events','user_api_tokens','_superusers')\")]))"
             ids=json.loads(subprocess.check_output(['sudo','python3','-c',query]))
-            for name in ['navigation_routes','navigation_ticks','place_search_events','route_analytics_events','_superusers',*ids]:
+            for name in ['navigation_routes','navigation_ticks','place_search_events','route_analytics_events','user_api_tokens','_superusers',*ids]:
                 assert status('/pb/api/collections/'+name+'/records')==404, 'Direct data collection exposed: '+name
             for path in ['/internal/metrics','/internal/analytics-summary','/pb/_/','/pb/api/settings','/pb/api/collections','/pb/api/batch','/pb/api/backups','/pb/api/files/anything',
                          '/pb/api/collections/users/impersonate/fixtureexisting']:

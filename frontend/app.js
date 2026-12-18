@@ -4242,9 +4242,130 @@ function updateAuthUI() {
         hideAuthMessages();
     }
     
-    // Load navigation adventures history
+    // Load navigation adventures history and scoped import tokens
     loadHistory();
+    loadImportApiTokens();
 }
+
+function getStoredAuthToken() {
+    try {
+        const authData = JSON.parse(localStorage.getItem("pocketbase_auth") || "null");
+        return authData && authData.token ? authData.token : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+async function loadImportApiTokens() {
+    const listEl = document.getElementById("import-tokens-list");
+    const revealEl = document.getElementById("import-token-reveal");
+    if (!listEl) return;
+    if (!currentUser) {
+        listEl.innerHTML = "";
+        if (revealEl) revealEl.classList.add("hidden");
+        return;
+    }
+    const token = getStoredAuthToken();
+    if (!token) {
+        listEl.innerHTML = "";
+        return;
+    }
+    try {
+        const resp = await fetch(`${API_BASE}/api/settings/api-tokens`, {
+            headers: { "Authorization": `Bearer ${token}` }
+        });
+        if (!resp.ok) {
+            listEl.innerHTML = "";
+            return;
+        }
+        const data = await resp.json();
+        const tokens = Array.isArray(data.tokens) ? data.tokens : [];
+        if (tokens.length === 0) {
+            listEl.innerHTML = '<p class="subtext import-tokens-empty">No active import tokens yet.</p>';
+            return;
+        }
+        listEl.innerHTML = "";
+        tokens.forEach(item => {
+            const row = document.createElement("div");
+            row.className = "import-token-row";
+            const lastUsed = item.last_used_at
+                ? `Last used ${new Date(item.last_used_at).toLocaleDateString()}`
+                : "Never used";
+            row.innerHTML = `
+                <div class="import-token-meta">
+                    <span class="import-token-label">${escapeHtml(item.label || "Import Token")}</span>
+                    <span class="import-token-sub">${escapeHtml(item.token_prefix || "cbm_")}… · ${escapeHtml(lastUsed)}</span>
+                </div>
+                <button type="button" class="icon-btn danger import-token-revoke" aria-label="Revoke token"><i class="fa-solid fa-trash"></i></button>
+            `;
+            row.querySelector(".import-token-revoke")?.addEventListener("click", () => {
+                revokeImportApiToken(item.id);
+            });
+            listEl.appendChild(row);
+        });
+    } catch (err) {
+        console.error("Failed to load import API tokens:", err);
+    }
+}
+
+async function createImportApiToken() {
+    const token = getStoredAuthToken();
+    if (!token || !currentUser) return;
+    const labelInput = document.getElementById("import-token-label");
+    const revealEl = document.getElementById("import-token-reveal");
+    const secretEl = document.getElementById("import-token-secret");
+    const btn = document.getElementById("btn-create-import-token");
+    const label = (labelInput?.value || "").trim() || "Dawarich Import";
+    if (btn) btn.disabled = true;
+    try {
+        const resp = await fetch(`${API_BASE}/api/settings/api-tokens`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${token}`
+            },
+            body: JSON.stringify({ label, scope: "navigation:import" })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.token) {
+            showAuthMessage(data.error || "Could not create import token.", "error");
+            return;
+        }
+        if (labelInput) labelInput.value = "";
+        if (secretEl) secretEl.textContent = data.token;
+        if (revealEl) revealEl.classList.remove("hidden");
+        await loadImportApiTokens();
+    } catch (err) {
+        console.error("Failed to create import API token:", err);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function revokeImportApiToken(tokenId) {
+    const token = getStoredAuthToken();
+    if (!token || !tokenId) return;
+    try {
+        const resp = await fetch(`${API_BASE}/api/settings/api-tokens/${encodeURIComponent(tokenId)}`, {
+            method: "DELETE",
+            headers: { "Authorization": `Bearer ${token}` }
+        });
+        if (resp.ok) {
+            await loadImportApiTokens();
+        }
+    } catch (err) {
+        console.error("Failed to revoke import API token:", err);
+    }
+}
+
+document.getElementById("btn-create-import-token")?.addEventListener("click", createImportApiToken);
+document.getElementById("btn-copy-import-token")?.addEventListener("click", async () => {
+    const secret = document.getElementById("import-token-secret")?.textContent || "";
+    if (!secret) return;
+    try {
+        await navigator.clipboard.writeText(secret);
+    } catch (e) {}
+});
 
 function hideAuthMessages() {
     const errDiv = document.getElementById("auth-message");
@@ -5251,7 +5372,24 @@ async function syncPendingRoutes() {
 window.syncPendingRoutes = syncPendingRoutes;
 window.drawRoute = drawRoute;
 
-async function loadHistory() {
+let historyCurrentPage = 1;
+let historyTotalPages = 1;
+let historyTotalCount = 0;
+let historyLoadedServerRoutes = [];
+const HISTORY_PAGE_SIZE = 50;
+
+function formatHistorySourceBadge(item) {
+    const src = String(item?.external_source || "").trim();
+    const mode = String(item?.transport_mode || "").trim();
+    if (!src && !mode) return "";
+    const srcLabel = src ? src.charAt(0).toUpperCase() + src.slice(1) : "";
+    const modeLabel = mode ? mode.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()) : "";
+    const label = [srcLabel, modeLabel].filter(Boolean).join(" · ");
+    return `<span class="history-source-badge">${escapeHtml(label)}</span>`;
+}
+
+async function loadHistory(options = {}) {
+    const append = Boolean(options && options.append);
     const historyListContainer = document.getElementById("history-list");
     if (!historyListContainer) return;
     
@@ -5271,21 +5409,36 @@ async function loadHistory() {
     const syncSetting = localStorage.getItem("cloud_sync_enabled");
     const isSyncEnabled = user && (syncSetting === null || syncSetting === "true");
     
-    let serverRoutes = [];
-    
+    if (!append) {
+        historyCurrentPage = 1;
+        historyTotalPages = 1;
+        historyTotalCount = 0;
+        historyLoadedServerRoutes = [];
+    } else {
+        historyCurrentPage += 1;
+    }
+
     if (isSyncEnabled) {
         try {
-            const url = `${API_BASE}/api/navigation/history`;
+            const url = `${API_BASE}/api/navigation/history?page=${historyCurrentPage}&per_page=${HISTORY_PAGE_SIZE}`;
             const response = await fetch(url, {
                 headers: getNavigationHeaders({ token })
             });
             if (response.ok) {
-                serverRoutes = await response.json();
+                const pageRoutes = await response.json();
+                const totalPagesHeader = parseInt(response.headers.get("X-Total-Pages") || "1", 10);
+                const totalCountHeader = parseInt(response.headers.get("X-Total-Count") || String(pageRoutes.length), 10);
+                historyTotalPages = Number.isFinite(totalPagesHeader) && totalPagesHeader > 0 ? totalPagesHeader : 1;
+                historyTotalCount = Number.isFinite(totalCountHeader) ? totalCountHeader : pageRoutes.length;
+                historyLoadedServerRoutes = append
+                    ? historyLoadedServerRoutes.concat(pageRoutes)
+                    : pageRoutes;
             }
         } catch (err) {
             console.error("Failed to load telemetry history from server:", err);
         }
     }
+    const serverRoutes = historyLoadedServerRoutes;
     
     let localRoutes = [];
     try {
@@ -5338,7 +5491,7 @@ async function loadHistory() {
         
         el.innerHTML = `
             <div class="history-header">
-                <span class="history-title">${escapeHtml(getHistoryRouteTitle(item))}</span>
+                <span class="history-title">${escapeHtml(getHistoryRouteTitle(item))}${formatHistorySourceBadge(item)}</span>
                 <span class="history-date">${date}</span>
             </div>
             <div class="history-stats">
@@ -5375,6 +5528,21 @@ async function loadHistory() {
         
         historyListContainer.appendChild(el);
     });
+
+    if (isSyncEnabled && historyCurrentPage < historyTotalPages) {
+        const remaining = Math.max(0, historyTotalCount - historyLoadedServerRoutes.length);
+        const loadMoreBtn = document.createElement("button");
+        loadMoreBtn.type = "button";
+        loadMoreBtn.className = "btn btn-secondary history-load-more-btn";
+        loadMoreBtn.textContent = remaining > 0
+            ? `Load more (${remaining} remaining)`
+            : "Load more";
+        loadMoreBtn.addEventListener("click", () => {
+            loadMoreBtn.disabled = true;
+            loadHistory({ append: true });
+        });
+        historyListContainer.appendChild(loadMoreBtn);
+    }
 }
 
 function getHistoryEndpointName(route, endpoint) {

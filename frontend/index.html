@@ -349,6 +349,25 @@
                             <button id="household-link" type="button" class="btn btn-primary btn-auth hidden">Link LockDev to this profile</button>
                             <p id="household-link-hint" class="subtext hidden">Keep your saved routes, history and settings when linking your household sign-in.</p>
 
+                            <div id="import-tokens-section" class="import-tokens-box">
+                                <div class="import-tokens-header">
+                                    <span class="import-tokens-title"><i class="fa-solid fa-key"></i> Import API Tokens</span>
+                                    <span class="subtext">Scoped to route imports (Dawarich CLI / Windmill).</span>
+                                </div>
+                                <div class="import-tokens-create-row">
+                                    <input type="text" id="import-token-label" class="text-input" placeholder="Token label (e.g. Dawarich Sync)" maxlength="120">
+                                    <button type="button" id="btn-create-import-token" class="btn btn-primary btn-compact"><i class="fa-solid fa-plus"></i> Generate</button>
+                                </div>
+                                <div id="import-token-reveal" class="import-token-reveal hidden">
+                                    <div class="import-token-reveal-note">Copy this token now — it won&rsquo;t be shown again.</div>
+                                    <div class="import-token-reveal-row">
+                                        <code id="import-token-secret"></code>
+                                        <button type="button" id="btn-copy-import-token" class="icon-btn" aria-label="Copy token"><i class="fa-regular fa-copy"></i></button>
+                                    </div>
+                                </div>
+                                <div id="import-tokens-list" class="import-tokens-list"></div>
+                            </div>
+
                             <button type="button" id="btn-logout" class="btn btn-secondary btn-auth-logout"><i class="fa-solid fa-right-from-bracket"></i> Log Out</button>
                         </div>
                     </div>

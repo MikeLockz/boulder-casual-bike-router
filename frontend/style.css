@@ -3126,3 +3126,142 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 .text-hill-penalty { color: #f59e0b; }
 .text-signed-bike-route { color: #38bdf8; }
+
+/* Scoped Import API Tokens (Settings) & History Import Badges */
+.import-tokens-box {
+    margin: 14px 0 16px 0;
+    padding-top: 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.import-tokens-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.import-tokens-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.import-tokens-create-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.import-tokens-create-row .text-input {
+    flex: 1;
+    min-width: 0;
+}
+
+.btn-compact {
+    padding: 8px 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.import-token-reveal {
+    padding: 10px;
+    border-radius: 8px;
+    background: rgba(16, 185, 129, 0.1);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.import-token-reveal.hidden {
+    display: none;
+}
+
+.import-token-reveal-note {
+    font-size: 11px;
+    color: #34d399;
+    font-weight: 600;
+}
+
+.import-token-reveal-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.import-token-reveal-row code {
+    flex: 1;
+    min-width: 0;
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+    color: var(--text-primary);
+    background: rgba(0, 0, 0, 0.28);
+    padding: 6px 8px;
+    border-radius: 6px;
+}
+
+.import-tokens-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.import-tokens-empty {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin: 2px 0;
+}
+
+.import-token-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.import-token-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.import-token-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.import-token-sub {
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.history-source-badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    background: rgba(100, 255, 218, 0.12);
+    border: 1px solid rgba(100, 255, 218, 0.28);
+    color: var(--accent-color);
+    vertical-align: middle;
+}
+
+.history-load-more-btn {
+    width: 100%;
+    margin-top: 8px;
+}

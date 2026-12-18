@@ -74,6 +74,21 @@ from elevation_grid import (
     compute_smoothed_edge_grade,
 )
 from calibration_index import get_calibration_index
+from navigation_import import (
+    DEFAULT_API_TOKEN_SCOPE,
+    DEFAULT_MAX_TICKS_PER_ROUTE,
+    MAX_IMPORT_BATCH_SIZE,
+    MAX_TICKS_PER_ROUTE_LIMIT,
+    authenticate_scoped_api_token,
+    build_imported_route_payload,
+    create_user_api_token,
+    fetch_existing_external_routes,
+    is_scoped_api_token,
+    list_user_api_tokens,
+    normalize_external_source,
+    normalize_transport_mode,
+    revoke_user_api_token,
+)
 
 app.register_blueprint(create_map_tiles_blueprint())
 
@@ -277,6 +292,10 @@ METRIC_ENDPOINT_MAP = {
     "nav_sync": "navigation_sync",
     "home_location_settings": "settings_home",
     "map_layer_settings": "settings_map_layers",
+    "user_api_tokens": "settings_api_tokens",
+    "user_api_token_detail": "settings_api_tokens",
+    "nav_import_status": "navigation_import_status",
+    "nav_import": "navigation_import",
     "route_tuning_profiles": "tuning_profiles",
     "route_tuning_profile_detail": "tuning_profiles",
     "route_tuning_profiles_sync": "tuning_profiles",
@@ -875,7 +894,7 @@ def route_with_display_metrics(route):
     route_copy = dict(route)
     route_copy.pop("guest_owner_hash", None)
 
-    if isinstance(route_copy.get("ticks"), list):
+    if isinstance(route_copy.get("ticks"), list) and not route_copy.get("external_source"):
         metrics = navigation_metrics_payload(
             calculate_navigation_metrics(
                 route_copy,
@@ -5794,7 +5813,7 @@ def add_cors_headers(response):
         return response
     response.headers["Access-Control-Allow-Origin"] = "*"
     response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, If-None-Match, X-Client-Source, X-Client-Session-Id, X-Client-Event-Id, X-Guest-Id, X-Guest-Token"
-    response.headers["Access-Control-Expose-Headers"] = "ETag"
+    response.headers["Access-Control-Expose-Headers"] = "ETag, X-Total-Count, X-Page, X-Per-Page, X-Total-Pages"
     response.headers["Access-Control-Allow-Methods"] = "POST, GET, PATCH, PUT, DELETE, OPTIONS"
     return response
 
@@ -5854,6 +5873,8 @@ def api_health():
 def get_auth_user_id(auth_header):
     if not auth_header:
         return None
+    if is_scoped_api_token(auth_header):
+        return None
     pb_url = os.environ.get("POCKETBASE_URL", "http://127.0.0.1:8090")
     try:
         resp = requests.post(f"{pb_url}/api/collections/users/auth-refresh", headers={"Authorization": auth_header}, timeout=2)
@@ -5863,6 +5884,20 @@ def get_auth_user_id(auth_header):
     except Exception as e:
         print(f"Error validating token with PocketBase: {e}")
     return None
+
+def get_navigation_import_user_id(auth_header):
+    if not auth_header:
+        return None
+    pb_url = os.environ.get("POCKETBASE_URL", "http://127.0.0.1:8090")
+    if is_scoped_api_token(auth_header):
+        user_id, _ = authenticate_scoped_api_token(
+            pb_url,
+            auth_header,
+            required_scope=DEFAULT_API_TOKEN_SCOPE,
+            requests_mod=requests,
+        )
+        return user_id
+    return get_auth_user_id(auth_header)
 
 def clamp_number(value, minimum, maximum):
     try:
@@ -7210,18 +7245,29 @@ def nav_history():
     pb_url = os.environ.get("POCKETBASE_URL", "http://127.0.0.1:8090")
     
     auth_header = request.headers.get("Authorization")
-    user_id = get_auth_user_id(auth_header)
+    user_id = get_navigation_import_user_id(auth_header)
 
     # An invalid supplied token is an expired/invalid session, not an anonymous
     # history request. Returning [] here makes clients look signed in with an
     # empty account and hides the authentication failure.
     if auth_header and not user_id:
         return jsonify({"error": "Unauthorized"}), 401
-    
+
+    try:
+        page = max(1, int(request.args.get("page") or 1))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        raw_per_page = request.args.get("per_page") or request.args.get("limit") or 50
+        per_page = max(1, min(500, int(raw_per_page)))
+    except (TypeError, ValueError):
+        per_page = 50
+
     url = f"{pb_url}/api/collections/navigation_routes/records"
-    params = {"sort": "-started_at", "limit": 50}
+    params = {"sort": "-started_at", "page": page, "perPage": per_page}
+    filter_parts = []
     if user_id:
-        params["filter"] = f"user='{user_id}'"
+        filter_parts.append(f'user="{escape_pocketbase_filter_value(user_id)}"')
     else:
         guest_owner_hash = get_guest_owner_hash()
         if not guest_owner_hash:
@@ -7231,18 +7277,41 @@ def nav_history():
             route_ids = [rid.strip() for rid in route_ids_str.split(",") if re.fullmatch(r"[A-Za-z0-9]{15}", rid.strip())]
             if not route_ids:
                 return jsonify([])
-            filter_query = "||".join([f"id='{rid}'" for rid in route_ids])
-            params["filter"] = f"guest_owner_hash='{guest_owner_hash}'&&({filter_query})"
+            filter_query = "||".join([f'id="{rid}"' for rid in route_ids])
+            filter_parts.append(f'guest_owner_hash="{escape_pocketbase_filter_value(guest_owner_hash)}"&&({filter_query})')
         else:
-            params["filter"] = f"guest_owner_hash='{guest_owner_hash}'"
-            
+            filter_parts.append(f'guest_owner_hash="{escape_pocketbase_filter_value(guest_owner_hash)}"')
+
+    source_filter = (request.args.get("source") or "").strip().lower()
+    if source_filter:
+        if source_filter == "native":
+            filter_parts.append('external_source=""')
+        else:
+            norm_source = normalize_external_source(source_filter)
+            if norm_source:
+                filter_parts.append(f'external_source="{escape_pocketbase_filter_value(norm_source)}"')
+
+    mode_filter = normalize_transport_mode(request.args.get("mode"))
+    if mode_filter:
+        filter_parts.append(f'transport_mode="{escape_pocketbase_filter_value(mode_filter)}"')
+
+    params["filter"] = " && ".join(filter_parts)
+
     try:
         resp = requests.get(url, params=params, timeout=5)
         if resp.status_code == 200:
-            items = resp.json().get("items", [])
+            payload = resp.json()
+            items = payload.get("items", [])
             normalized_items = [route_with_display_metrics(item) for item in items]
             normalized_items.sort(key=route_date_sort_key, reverse=True)
-            return jsonify(normalized_items)
+            response = jsonify(normalized_items)
+            total_items = payload.get("totalItems", len(normalized_items))
+            total_pages = payload.get("totalPages", 1)
+            response.headers["X-Total-Count"] = str(total_items)
+            response.headers["X-Page"] = str(payload.get("page", page))
+            response.headers["X-Per-Page"] = str(payload.get("perPage", per_page))
+            response.headers["X-Total-Pages"] = str(total_pages)
+            return response
         else:
             return jsonify({"error": f"PocketBase returned {resp.status_code}: {resp.text}"}), resp.status_code
     except Exception as e:
@@ -7696,6 +7765,291 @@ def nav_sync():
     return jsonify({
         "status": "success",
         "synced_routes": synced_routes
+    }), 200
+
+
+@app.route("/api/settings/api-tokens", methods=["GET", "POST", "OPTIONS"])
+def user_api_tokens():
+    if request.method == "OPTIONS":
+        return jsonify({}), 200
+
+    # Creating or listing scoped API tokens strictly requires a full user session JWT.
+    auth_header = request.headers.get("Authorization")
+    user_id = get_auth_user_id(auth_header)
+    if not user_id:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    pb_url = os.environ.get("POCKETBASE_URL", "http://127.0.0.1:8090")
+    if request.method == "GET":
+        items, err, status = list_user_api_tokens(pb_url, user_id, requests_mod=requests)
+        if err:
+            return jsonify({"error": err}), status
+        resp = jsonify({"tokens": items})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, 200
+
+    data = request.json or {}
+    label = data.get("label") or "Dawarich Import"
+    scope = data.get("scope") or DEFAULT_API_TOKEN_SCOPE
+    created, err, status = create_user_api_token(
+        pb_url,
+        user_id,
+        label=label,
+        scope=scope,
+        requests_mod=requests,
+    )
+    if err:
+        return jsonify({"error": err}), status
+    resp = jsonify(created)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, 201
+
+
+@app.route("/api/settings/api-tokens/<token_id>", methods=["DELETE", "OPTIONS"])
+def user_api_token_detail(token_id):
+    if request.method == "OPTIONS":
+        return jsonify({}), 200
+
+    auth_header = request.headers.get("Authorization")
+    user_id = get_auth_user_id(auth_header)
+    if not user_id:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    pb_url = os.environ.get("POCKETBASE_URL", "http://127.0.0.1:8090")
+    ok, err, status = revoke_user_api_token(pb_url, user_id, token_id, requests_mod=requests)
+    if not ok:
+        return jsonify({"error": err}), status
+    resp = jsonify({"status": "revoked", "id": token_id})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, 200
+
+
+@app.route("/api/navigation/import/status", methods=["GET", "OPTIONS"])
+def nav_import_status():
+    if request.method == "OPTIONS":
+        return jsonify({}), 200
+
+    auth_header = request.headers.get("Authorization")
+    user_id = get_navigation_import_user_id(auth_header)
+    if not user_id:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    source = normalize_external_source(request.args.get("source")) if request.args.get("source") else None
+    pb_url = os.environ.get("POCKETBASE_URL", "http://127.0.0.1:8090")
+    try:
+        existing = fetch_existing_external_routes(pb_url, user_id, external_source=source, requests_mod=requests)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+
+    by_external_id = {}
+    external_ids = []
+    for (src, ext_id), item in existing.items():
+        key = ext_id if source else f"{src}:{ext_id}"
+        external_ids.append(key)
+        by_external_id[key] = {
+            "id": item.get("id"),
+            "external_source": src,
+            "external_id": ext_id,
+            "started_at": item.get("started_at"),
+            "transport_mode": item.get("transport_mode"),
+        }
+    external_ids.sort()
+    return jsonify({
+        "source": source or "all",
+        "count": len(external_ids),
+        "external_ids": external_ids,
+        "by_external_id": by_external_id,
+    }), 200
+
+
+def _coord_in_service_bbox(lat, lon):
+    s, w, n, e = UNIFIED_SERVICE_BBOX
+    return s <= lat <= n and w <= lon <= e
+
+
+@app.route("/api/navigation/import", methods=["POST", "OPTIONS"])
+def nav_import():
+    if request.method == "OPTIONS":
+        return jsonify({}), 200
+
+    auth_header = request.headers.get("Authorization")
+    user_id = get_navigation_import_user_id(auth_header)
+    if not user_id:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.json or {}
+    routes = data.get("routes")
+    if not isinstance(routes, list):
+        return jsonify({"error": "routes must be a list"}), 400
+    if len(routes) > MAX_IMPORT_BATCH_SIZE:
+        return jsonify({"error": f"Maximum {MAX_IMPORT_BATCH_SIZE} routes per import request"}), 400
+
+    default_source = normalize_external_source(data.get("source") or "dawarich")
+    overwrite = bool(data.get("overwrite", False))
+    try:
+        raw_max_ticks = data.get("max_ticks_per_route", DEFAULT_MAX_TICKS_PER_ROUTE)
+        max_ticks_per_route = max(0, min(MAX_TICKS_PER_ROUTE_LIMIT, int(raw_max_ticks)))
+    except (TypeError, ValueError):
+        max_ticks_per_route = DEFAULT_MAX_TICKS_PER_ROUTE
+
+    pb_url = os.environ.get("POCKETBASE_URL", "http://127.0.0.1:8090")
+    try:
+        existing_map = fetch_existing_external_routes(
+            pb_url,
+            user_id,
+            external_source=None,
+            requests_mod=requests,
+        )
+    except Exception as e:
+        return jsonify({"error": f"Failed reading existing imports: {e}"}), 502
+
+    imported_count = 0
+    updated_count = 0
+    skipped_count = 0
+    failed_count = 0
+    results = []
+
+    for idx, raw_route in enumerate(routes):
+        pb_payload, ticks, error = build_imported_route_payload(
+            raw_route,
+            user_id=user_id,
+            normalize_region_fn=normalize_persisted_region,
+            find_region_fn=find_region_for_coordinate,
+            default_source=default_source,
+            max_ticks_per_route=max_ticks_per_route,
+        )
+        if error or not pb_payload:
+            failed_count += 1
+            results.append({
+                "index": idx,
+                "external_id": raw_route.get("external_id") if isinstance(raw_route, dict) else None,
+                "status": "failed",
+                "error": error or "Invalid route payload",
+            })
+            continue
+
+        key = (pb_payload["external_source"], pb_payload["external_id"])
+        existing_rec = existing_map.get(key)
+        if existing_rec and not overwrite:
+            skipped_count += 1
+            results.append({
+                "index": idx,
+                "external_source": pb_payload["external_source"],
+                "external_id": pb_payload["external_id"],
+                "server_id": existing_rec.get("id"),
+                "status": "skipped",
+            })
+            continue
+
+        if (not pb_payload["start_near_name"] or not pb_payload["end_near_name"]) and (
+            _coord_in_service_bbox(pb_payload["start_lat"], pb_payload["start_lon"])
+            or _coord_in_service_bbox(pb_payload["end_lat"], pb_payload["end_lon"])
+        ):
+            try:
+                start_near_name, end_near_name = navigation_near_names(pb_payload, pb_url=pb_url)
+                if not pb_payload["start_near_name"]:
+                    pb_payload["start_near_name"] = start_near_name
+                if not pb_payload["end_near_name"]:
+                    pb_payload["end_near_name"] = end_near_name
+            except Exception:
+                pass
+
+        try:
+            if existing_rec:
+                server_id = existing_rec["id"]
+                resp = requests.patch(
+                    f"{pb_url}/api/collections/navigation_routes/records/{server_id}",
+                    json=pb_payload,
+                    timeout=10,
+                )
+                action = "updated"
+            else:
+                resp = requests.post(
+                    f"{pb_url}/api/collections/navigation_routes/records",
+                    json=pb_payload,
+                    timeout=10,
+                )
+                action = "imported"
+
+            if resp.status_code not in (200, 201):
+                failed_count += 1
+                results.append({
+                    "index": idx,
+                    "external_source": pb_payload["external_source"],
+                    "external_id": pb_payload["external_id"],
+                    "status": "failed",
+                    "error": f"PocketBase returned {resp.status_code}: {resp.text[:240]}",
+                })
+                continue
+
+            record = resp.json()
+            server_id = record.get("id")
+            existing_map[key] = {
+                "id": server_id,
+                "external_source": pb_payload["external_source"],
+                "external_id": pb_payload["external_id"],
+                "started_at": pb_payload["started_at"],
+                "transport_mode": pb_payload["transport_mode"],
+            }
+
+            ticks_saved = 0
+            if ticks:
+                if action == "updated":
+                    old_ticks_resp = requests.get(
+                        f"{pb_url}/api/collections/navigation_ticks/records",
+                        params={"filter": f'route="{escape_pocketbase_filter_value(server_id)}"', "perPage": 500},
+                        timeout=5,
+                    )
+                    if old_ticks_resp.status_code == 200:
+                        for old_tick in old_ticks_resp.json().get("items") or []:
+                            try:
+                                requests.delete(
+                                    f"{pb_url}/api/collections/navigation_ticks/records/{old_tick['id']}",
+                                    timeout=3,
+                                )
+                            except Exception:
+                                pass
+                for tick in ticks:
+                    tick_payload = {"route": server_id, **tick}
+                    t_resp = requests.post(
+                        f"{pb_url}/api/collections/navigation_ticks/records",
+                        json=tick_payload,
+                        timeout=5,
+                    )
+                    if t_resp.status_code in (200, 201):
+                        ticks_saved += 1
+
+            if action == "updated":
+                updated_count += 1
+            else:
+                imported_count += 1
+                navigation_sessions_total.labels("synced", "backend", "user").inc()
+
+            results.append({
+                "index": idx,
+                "external_source": pb_payload["external_source"],
+                "external_id": pb_payload["external_id"],
+                "server_id": server_id,
+                "status": action,
+                "ticks_saved": ticks_saved,
+            })
+        except Exception as e:
+            failed_count += 1
+            results.append({
+                "index": idx,
+                "external_source": pb_payload["external_source"],
+                "external_id": pb_payload["external_id"],
+                "status": "failed",
+                "error": str(e),
+            })
+
+    return jsonify({
+        "status": "success" if failed_count == 0 else "partial",
+        "imported": imported_count,
+        "updated": updated_count,
+        "skipped": skipped_count,
+        "failed": failed_count,
+        "results": results,
     }), 200
 
 _init_lock = threading.Lock()
